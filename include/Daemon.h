@@ -44,7 +44,12 @@ public slots:
     Q_SCRIPTABLE void Quit();
 
 private:
+    // maxImages is the history/maxImages setting, -1 if it can't be read.
+    Daemon(const QString &dbPath, int maxImages, QObject *parent);
+
     void pasteItem(qint64 id);
+    void saveImage(const QByteArray &data);
+    void clear(HistoryFilterModel::Filter filter);
     void togglePin(qint64 id);
     std::optional<ClipItem> findItem(qint64 id) const;
     void setUpShortcutsOnce();
