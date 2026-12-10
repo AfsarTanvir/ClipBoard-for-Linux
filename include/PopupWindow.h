@@ -1,8 +1,12 @@
 #pragma once
 
+#include "HistoryFilterModel.h"
+
 #include <QWidget>
 
 class HistoryModel;
+class ItemDelegate;
+class QButtonGroup;
 class QLabel;
 class QListView;
 class QPushButton;
@@ -11,8 +15,11 @@ class QStackedWidget;
 // The Win+V style popup: a frameless window listing the clipboard history.
 //
 // Keys:   Up/Down/PgUp/PgDn/Home/End move, Enter pastes, 1-9 paste that item,
-//         P pins, Delete removes, Ctrl+Delete clears all, Esc closes.
-// Mouse:  wheel scrolls, click pastes, the pin / cross buttons pin / remove.
+//         P pins, Delete removes, Ctrl+Delete clears the unpinned items the
+//         filter shows, Left/Right (or Tab) switch between All, Text, Images
+//         and Pinned, Esc closes.
+// Mouse:  wheel scrolls, click pastes, the pin / cross buttons pin / remove,
+//         the chips at the top filter the list.
 class PopupWindow : public QWidget
 {
     Q_OBJECT
@@ -27,7 +34,8 @@ signals:
     void pasteRequested(qint64 id);
     void pinToggleRequested(qint64 id);
     void removeRequested(qint64 id);
-    void clearAllRequested();
+    // Remove the unpinned items the filter shows (all of them for All).
+    void clearRequested(HistoryFilterModel::Filter filter);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -35,17 +43,25 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
+    using Filter = HistoryFilterModel::Filter;
+
     bool handleKey(QKeyEvent *event);
     bool handleClick(QMouseEvent *event);
     void activateRow(int row);
+    void setFilter(Filter filter);
+    void stepFilter(int step);
     void restoreSelection();
     void updateEmptyState();
+    void requestClear();
     qint64 idAt(int row) const;
 
     HistoryModel *m_model;
+    HistoryFilterModel *m_filterModel;
     QListView *m_list;
+    ItemDelegate *m_delegate;
     QLabel *m_emptyLabel;
     QStackedWidget *m_stack;
     QPushButton *m_clearAllButton;
+    QButtonGroup *m_filterButtons;
     int m_lastRow = 0;
 };
