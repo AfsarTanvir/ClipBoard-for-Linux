@@ -2,7 +2,9 @@
 
 #include <QClipboard>
 #include <QGuiApplication>
+#include <QImageReader>
 #include <QMimeData>
+#include <QRegularExpression>
 
 #include <utility>
 
@@ -16,11 +18,48 @@ const QString PasswordHintMime = QStringLiteral("x-kde-passwordManagerHint");
 // adds it to copied web links as well.)
 const QString GnomeCopiedFilesMime = QStringLiteral("x-special/gnome-copied-files");
 
+const QString PngMime = QStringLiteral("image/png");
+
 // True when files were copied in GNOME Files (Ctrl+C), local or not (smb://,
 // sftp://, trash:///).
 bool isFileCopy(const QMimeData &mime)
 {
     return mime.hasUrls() && mime.hasFormat(GnomeCopiedFilesMime);
+}
+
+// True when the copy is a picture: image data with no text (screenshots,
+// image editors, Chrome's "Copy image"), or whose only text is the image's
+// own address (Firefox's "Copy Image" adds it; on web apps it is often a
+// blob: address). Other copies that carry an image as well, like cells
+// copied in LibreOffice Calc (offered as a picture too), are text.
+bool isImageCopy(const QMimeData &mime)
+{
+    if (!mime.hasImage())
+        return false;
+    const QString text = mime.hasText() ? mime.text().trimmed() : QString();
+    if (text.isEmpty())
+        return true;
+
+    // One word that starts with a URI scheme: https:, file:, blob:, data:...
+    static const QRegularExpression address(QStringLiteral(R"(^[A-Za-z][A-Za-z0-9+.-]*:\S+$)"));
+    // Firefox also offers <img src=...> as HTML; Calc offers a table, so a
+    // cell holding just a link stays text.
+    return address.match(text).hasMatch()
+        && (!mime.hasHtml() || mime.html().contains(QLatin1String("<img"), Qt::CaseInsensitive));
+}
+
+// The bytes of the copied image: PNG if offered (it can then be stored
+// without encoding it again), otherwise the first format Qt can read.
+QByteArray copiedImageBytes(const QMimeData &mime)
+{
+    if (mime.hasFormat(PngMime))
+        return mime.data(PngMime);
+    const QList<QByteArray> readable = QImageReader::supportedMimeTypes();
+    for (const QString &format : mime.formats()) {
+        if (format.startsWith(QLatin1String("image/")) && readable.contains(format.toLatin1()))
+            return mime.data(format);
+    }
+    return {};
 }
 
 } // namespace
@@ -38,10 +77,24 @@ void ClipboardWatcher::setText(const QString &text)
     QGuiApplication::clipboard()->setText(text, QClipboard::Clipboard);
 }
 
+void ClipboardWatcher::setImage(const QByteArray &png)
+{
+    // Only PNG, as stored: every app that pastes images reads it, and
+    // offering other formats would mean decoding and re-encoding the image
+    // on every paste.
+    auto *mime = new QMimeData;
+    mime->setData(PngMime, png);
+    QGuiApplication::clipboard()->setMimeData(mime, QClipboard::Clipboard);
+}
+
 void ClipboardWatcher::onClipboardChanged()
 {
-    const QMimeData *mime = QGuiApplication::clipboard()->mimeData(QClipboard::Clipboard);
-    if (!mime || !mime->hasText())
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    const QMimeData *mime = clipboard->mimeData(QClipboard::Clipboard);
+    if (!mime)
+        return;
+    const bool image = m_imagesEnabled && isImageCopy(*mime);
+    if (!image && !mime->hasText())
         return;
 
     // The marker set by setText() applies only to the next text change, even
@@ -56,6 +109,18 @@ void ClipboardWatcher::onClipboardChanged()
     // Like Windows, keep only real text: skip file copies.
     if (isFileCopy(*mime))
         return;
+
+    if (image) {
+        // setImage() offers only image/png, which hasImage() does not count
+        // (it looks for Qt's own image format) when we own the clipboard, so
+        // our own pastes already returned above. This is a second guard.
+        if (clipboard->ownsClipboard())
+            return;
+        const QByteArray data = copiedImageBytes(*mime);
+        if (!data.isEmpty())
+            emit imageCopied(data);
+        return;
+    }
 
     const QString text = mime->text();
 

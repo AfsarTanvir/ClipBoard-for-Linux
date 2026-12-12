@@ -20,6 +20,7 @@ pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb)
 add_executable(clipboard-linux
     include/ClipboardWatcher.h
     include/Daemon.h
+    include/HistoryFilterModel.h
     include/HistoryModel.h
     include/HistoryStore.h
     include/ItemDelegate.h
@@ -29,6 +30,7 @@ add_executable(clipboard-linux
     include/X11Activation.h
     src/ClipboardWatcher.cpp
     src/Daemon.cpp
+    src/HistoryFilterModel.cpp
     src/HistoryModel.cpp
     src/HistoryStore.cpp
     src/ItemDelegate.cpp
@@ -57,7 +59,8 @@ if(BUILD_TESTING)
         src/HistoryStore.cpp
     )
     target_include_directories(test_history_store PRIVATE include)
-    target_link_libraries(test_history_store PRIVATE Qt6::Sql Qt6::Test)
+    # HistoryStore encodes images and makes thumbnails with QImage (Qt6::Gui).
+    target_link_libraries(test_history_store PRIVATE Qt6::Gui Qt6::Sql Qt6::Test)
     target_compile_options(test_history_store PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME test_history_store COMMAND test_history_store)
 endif()

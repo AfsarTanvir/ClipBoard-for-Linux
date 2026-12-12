@@ -1,9 +1,72 @@
 #include "HistoryStore.h"
 
+#include <QBuffer>
+#include <QDateTime>
+#include <QRandomGenerator>
 #include <QSignalSpy>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
+
+namespace {
+
+// A small image with a pattern, so different seeds give different pixels.
+QImage testImage(int width, int height, int seed, QImage::Format format = QImage::Format_RGB32)
+{
+    QImage image(width, height, format);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x)
+            image.setPixel(x, y, qRgb((x * 7 + seed) % 256, (y * 13 + seed) % 256, seed % 256));
+    }
+    return image;
+}
+
+QByteArray encoded(const QImage &image, const char *format)
+{
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, format);
+    return bytes;
+}
+
+QByteArray pngOf(const QImage &image)
+{
+    return encoded(image, "PNG");
+}
+
+// Random pixels: PNG can't compress them, so the image takes real space.
+QImage noiseImage(int width, int height, quint32 seed)
+{
+    QImage image(width, height, QImage::Format_RGB32);
+    QRandomGenerator random(seed);
+    for (int y = 0; y < height; ++y) {
+        auto *line = reinterpret_cast<quint32 *>(image.scanLine(y));
+        for (int x = 0; x < width; ++x)
+            line[x] = 0xff000000u | (random.generate() & 0xffffffu);
+    }
+    return image;
+}
+
+qint64 pragma(const QString &dbPath, const QString &name)
+{
+    qint64 value = -1;
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("pragma"));
+        db.setDatabaseName(dbPath);
+        if (db.open()) {
+            QSqlQuery query(db);
+            if (query.exec(QStringLiteral("PRAGMA ") + name) && query.next())
+                value = query.value(0).toLongLong();
+        }
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("pragma"));
+    return value;
+}
+
+} // namespace
 
 class TestHistoryStore : public QObject
 {
@@ -120,14 +183,367 @@ private slots:
         QVERIFY(items[0].pinned);
     }
 
+    void addsImage()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        const QImage image = testImage(64, 32, 1);
+        store.addImage(image);
+
+        const auto items = store.items();
+        QCOMPARE(items.size(), 1);
+        QCOMPARE(items[0].kind, ClipItem::Kind::Image);
+        QCOMPARE(items[0].imageSize, QSize(64, 32));
+        QVERIFY(items[0].text.isEmpty());
+
+        const QImage stored = QImage::fromData(store.imageData(items[0].id), "PNG");
+        QCOMPARE(stored.convertToFormat(QImage::Format_RGB32), image);
+        QCOMPARE(store.thumbnail(items[0].id).size(), QSize(64, 32));
+    }
+
+    void keepsGivenPng()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        const QImage image = testImage(40, 30, 2);
+        const QByteArray png = pngOf(image);
+        store.addImage(image, png);
+        QCOMPARE(store.imageData(store.items().first().id), png);
+    }
+
+    void textHasNoImageData()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        store.addText(QStringLiteral("text"));
+        const ClipItem item = store.items().first();
+        QCOMPARE(item.kind, ClipItem::Kind::Text);
+        QVERIFY(item.imageSize.isEmpty());
+        QVERIFY(store.imageData(item.id).isEmpty());
+        QVERIFY(store.thumbnail(item.id).isNull());
+    }
+
+    void thumbnailIsSmall()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        store.addImage(testImage(2000, 500, 3));
+
+        const QImage thumbnail = store.thumbnail(store.items().first().id);
+        QVERIFY(!thumbnail.isNull());
+        QVERIFY(thumbnail.width() <= HistoryStore::ThumbnailMaxSize.width());
+        QVERIFY(thumbnail.height() <= HistoryStore::ThumbnailMaxSize.height());
+        QCOMPARE(thumbnail.width(), HistoryStore::ThumbnailMaxSize.width()); // 4:1 is wider than the box
+        QCOMPARE(thumbnail.height(), 180);
+    }
+
+    void duplicateImageMovesToTop()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        store.addImage(testImage(16, 16, 4));
+        QThread::msleep(2);
+        store.addText(QStringLiteral("between"));
+        QThread::msleep(2);
+        // Same pixels in another format, as a different app would offer them.
+        store.addImage(testImage(16, 16, 4).convertToFormat(QImage::Format_ARGB32));
+
+        const auto items = store.items();
+        QCOMPARE(items.size(), 2);
+        QCOMPARE(items[0].kind, ClipItem::Kind::Image);
+        QCOMPARE(items[1].text, QStringLiteral("between"));
+    }
+
+    void ignoresNullImage()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        QSignalSpy spy(&store, &HistoryStore::changed);
+        store.addImage(QImage());
+        QVERIFY(store.items().isEmpty());
+        QCOMPARE(spy.count(), 0);
+    }
+
+    void capsImagesButKeepsPinned()
+    {
+        HistoryStore store(m_dbPath, 10, 2);
+        QVERIFY(store.open());
+        store.addImage(testImage(8, 8, 10));
+        store.setPinned(store.items().first().id, true);
+
+        for (int i = 0; i < 4; ++i) {
+            QThread::msleep(2);
+            store.addImage(testImage(8, 8, 20 + i));
+            store.addText(QStringLiteral("text %1").arg(i));
+        }
+
+        int unpinnedImages = 0;
+        int texts = 0;
+        bool pinnedKept = false;
+        for (const ClipItem &item : store.items()) {
+            if (item.kind == ClipItem::Kind::Text)
+                ++texts;
+            else if (item.pinned)
+                pinnedKept = true;
+            else
+                ++unpinnedImages;
+        }
+        QCOMPARE(unpinnedImages, 2);
+        QCOMPARE(texts, 4);
+        QVERIFY(pinnedKept);
+    }
+
+    void imagesCountTowardMaxItems()
+    {
+        HistoryStore store(m_dbPath, 2, 5);
+        QVERIFY(store.open());
+        store.addText(QStringLiteral("old"));
+        QThread::msleep(2);
+        store.addImage(testImage(8, 8, 30));
+        QThread::msleep(2);
+        store.addImage(testImage(8, 8, 31));
+
+        const auto items = store.items();
+        QCOMPARE(items.size(), 2);
+        QCOMPARE(items[0].kind, ClipItem::Kind::Image);
+        QCOMPARE(items[1].kind, ClipItem::Kind::Image);
+    }
+
+    void zeroMaxImagesSavesNone()
+    {
+        HistoryStore store(m_dbPath, 100, 0);
+        QVERIFY(store.open());
+        store.addImage(testImage(8, 8, 40));
+        QVERIFY(store.items().isEmpty());
+    }
+
+    void imageSurvivesReopen()
+    {
+        const QImage image = testImage(20, 10, 50);
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            store.addImage(image);
+        }
+        HistoryStore reopened(m_dbPath);
+        QVERIFY(reopened.open());
+        const auto items = reopened.items();
+        QCOMPARE(items.size(), 1);
+        QCOMPARE(items[0].imageSize, QSize(20, 10));
+        QCOMPARE(QImage::fromData(reopened.imageData(items[0].id), "PNG")
+                     .convertToFormat(QImage::Format_RGB32),
+                 image);
+    }
+
+    // A history saved by 0.2 (text only, no schema version) keeps its items
+    // and can store images after the upgrade.
+    void upgradesTextOnlyDatabase()
+    {
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("old"));
+            db.setDatabaseName(m_dbPath);
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            QVERIFY(query.exec(QStringLiteral("PRAGMA journal_mode=WAL")));
+            QVERIFY(query.exec(QStringLiteral(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL,"
+                " hash TEXT NOT NULL UNIQUE, pinned INTEGER NOT NULL DEFAULT 0,"
+                " created_at INTEGER NOT NULL)")));
+            QVERIFY(query.exec(QStringLiteral(
+                "INSERT INTO items (content, hash, pinned, created_at) VALUES ('old text', 'h', 1, 1000)")));
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("old"));
+
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            auto items = store.items();
+            QCOMPARE(items.size(), 1);
+            QCOMPARE(items[0].text, QStringLiteral("old text"));
+            QCOMPARE(items[0].kind, ClipItem::Kind::Text);
+            QVERIFY(items[0].pinned);
+
+            store.addImage(testImage(8, 8, 60));
+            items = store.items();
+            QCOMPARE(items.size(), 2);
+            QCOMPARE(items[0].kind, ClipItem::Kind::Image);
+        }
+
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("check"));
+            db.setDatabaseName(m_dbPath);
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            QVERIFY(query.exec(QStringLiteral("PRAGMA user_version")) && query.next());
+            QCOMPARE(query.value(0).toInt(), 1);
+            QVERIFY(query.exec(QStringLiteral("PRAGMA auto_vacuum")) && query.next());
+            QCOMPARE(query.value(0).toInt(), 2); // INCREMENTAL, switched on by the upgrade
+            query.finish();
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("check"));
+
+        // Opening again must not migrate twice.
+        HistoryStore again(m_dbPath);
+        QVERIFY(again.open());
+        QCOMPARE(again.items().size(), 2);
+    }
+
+    // Images are cut to their own limit before the overall one, so old text
+    // is not deleted to make room for images that go anyway.
+    void pruningImagesKeepsText()
+    {
+        HistoryStore store(m_dbPath, 3, 1);
+        QVERIFY(store.open());
+        store.addText(QStringLiteral("text 2"));
+        QThread::msleep(2);
+        store.addText(QStringLiteral("text 1"));
+        QThread::msleep(2);
+        store.addImage(testImage(8, 8, 80));
+        QThread::msleep(2);
+        store.addImage(testImage(8, 8, 81));
+
+        const auto items = store.items();
+        QCOMPARE(items.size(), 3);
+        QCOMPARE(items[0].kind, ClipItem::Kind::Image);
+        QCOMPARE(items[1].text, QStringLiteral("text 1"));
+        QCOMPARE(items[2].text, QStringLiteral("text 2"));
+    }
+
+    void setMaxImagesPrunes()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        for (int i = 0; i < 3; ++i) {
+            QThread::msleep(2);
+            store.addImage(testImage(8, 8, 90 + i));
+        }
+        store.addText(QStringLiteral("text"));
+
+        store.setMaxImages(1);
+        QCOMPARE(store.items().size(), 2);
+        store.setMaxImages(0);
+        QCOMPARE(store.items().size(), 1);
+        QCOMPARE(store.items().first().kind, ClipItem::Kind::Text);
+        store.addImage(testImage(8, 8, 95)); // not saved while maxImages is 0
+        QCOMPARE(store.items().size(), 1);
+    }
+
+    // A tiny file that claims a huge size is refused from its header,
+    // before anything is decoded.
+    void refusesHugeImageBeforeDecoding()
+    {
+        QImage huge(8000, 7000, QImage::Format_Mono); // 56 megapixels, but a small PNG
+        huge.fill(0);
+        const QByteArray png = pngOf(huge);
+        QVERIFY(png.size() < 1024 * 1024);
+        QVERIFY(!HistoryStore::prepareImage(png).isValid());
+        QVERIFY(!HistoryStore::prepareImage(huge).isValid());
+    }
+
+    void refusesPngOverByteLimit()
+    {
+        QByteArray png = pngOf(testImage(4, 4, 96));
+        png.append(QByteArray(HistoryStore::MaxImageBytes, 'x'));
+        QVERIFY(!HistoryStore::prepareImage(png).isValid());
+        QVERIFY(!HistoryStore::prepareImage(testImage(4, 4, 96), png).isValid());
+    }
+
+    void storesOtherFormatsAsPng()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        const QImage image = testImage(30, 20, 97);
+        const PreparedImage fromBmp = HistoryStore::prepareImage(encoded(image, "BMP"));
+        QVERIFY(fromBmp.isValid());
+        QCOMPARE(fromBmp.size, QSize(30, 20));
+        store.addImage(fromBmp);
+        // A png argument that isn't PNG is ignored, and the image encoded.
+        store.addImage(testImage(30, 20, 98), QByteArrayLiteral("not a png"));
+
+        for (const ClipItem &item : store.items()) {
+            const QByteArray data = store.imageData(item.id);
+            QVERIFY(data.startsWith("\x89PNG"));
+            QVERIFY(!QImage::fromData(data, "PNG").isNull());
+        }
+        QCOMPARE(store.items().size(), 2);
+        QVERIFY(!HistoryStore::prepareImage(QByteArrayLiteral("not an image")).isValid());
+    }
+
+    // Images are prepared off the GUI thread and may finish out of order;
+    // the copy time decides their place.
+    void keepsCopyOrder()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const PreparedImage first = HistoryStore::prepareImage(testImage(8, 8, 100));
+        const PreparedImage second = HistoryStore::prepareImage(testImage(8, 8, 101));
+        store.addImage(second, now + 20);
+        store.addImage(first, now + 10);
+        store.addImage(second, now + 5); // an earlier copy of it, finishing late
+
+        const auto items = store.items();
+        QCOMPARE(items.size(), 2);
+        QCOMPARE(items[0].createdAt, now + 20);
+        QCOMPARE(items[1].createdAt, now + 10);
+    }
+
+    void dropsImageCopiedBeforeClear()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        const qint64 copiedAt = QDateTime::currentMSecsSinceEpoch();
+        QThread::msleep(2);
+        store.clearUnpinned();
+        store.addImage(HistoryStore::prepareImage(testImage(8, 8, 110)), copiedAt);
+        QVERIFY(store.items().isEmpty());
+    }
+
+    void clearsOneKind()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        store.addText(QStringLiteral("pinned text"));
+        store.setPinned(store.items().first().id, true);
+        store.addImage(testImage(8, 8, 120));
+        store.setPinned(store.items().first().id, true);
+        store.addText(QStringLiteral("text"));
+        store.addImage(testImage(8, 8, 121));
+
+        store.clearUnpinned(ClipItem::Kind::Image);
+        QCOMPARE(store.items().size(), 3);
+        store.clearUnpinned(ClipItem::Kind::Text);
+        const auto items = store.items();
+        QCOMPARE(items.size(), 2);
+        QVERIFY(items[0].pinned && items[1].pinned);
+    }
+
+    // After many megabytes of images are cleared, the file shrinks.
+    void givesSpaceBackAfterClear()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        for (quint32 i = 0; i < 3; ++i)
+            store.addImage(noiseImage(1000, 800, i));
+        const qint64 full = pragma(m_dbPath, QStringLiteral("page_count"));
+        QVERIFY2(full > 1200, qPrintable(QString::number(full)));
+
+        store.clearUnpinned();
+        const qint64 after = pragma(m_dbPath, QStringLiteral("page_count"));
+        QVERIFY2(after < full / 4, qPrintable(QStringLiteral("%1 -> %2").arg(full).arg(after)));
+    }
+
     void emitsChanged()
     {
         HistoryStore store(m_dbPath);
         QVERIFY(store.open());
         QSignalSpy spy(&store, &HistoryStore::changed);
         store.addText(QStringLiteral("hello"));
+        store.addImage(testImage(4, 4, 70));
         store.clearUnpinned();
-        QCOMPARE(spy.count(), 2);
+        QCOMPARE(spy.count(), 3);
     }
 
 private:

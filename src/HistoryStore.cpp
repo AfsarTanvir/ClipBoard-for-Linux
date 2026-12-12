@@ -1,9 +1,11 @@
 #include "HistoryStore.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -12,19 +14,69 @@
 
 namespace {
 
+// Schema versions, kept in PRAGMA user_version:
+//   0  text only (0.1 and 0.2)
+//   1  images: kind, width, height, image and thumbnail columns
+constexpr int SchemaVersion = 1;
+
+// Values of the kind column.
+constexpr int KindText = 0;
+constexpr int KindImage = 1;
+
+constexpr char PngSignature[] = "\x89PNG\r\n\x1a\n";
+
+// Free pages are given back to the disk once there are at least this many
+// (4 MiB with SQLite's 4 KiB pages) and they are a quarter of the file.
+constexpr qint64 ReclaimMinPages = 1024;
+
+bool isPng(const QByteArray &data)
+{
+    return data.startsWith(QByteArrayView(PngSignature, sizeof PngSignature - 1));
+}
+
 QString hashOf(const QString &text)
 {
     return QString::fromLatin1(
         QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
+// Hashes the pixels rather than the encoded file, so the same picture copied
+// from two apps (which encode it differently) is still one item. The prefix
+// keeps image hashes apart from text hashes in the shared UNIQUE column.
+QString hashOf(const QImage &image)
+{
+    // RGB32 is ARGB32 with every alpha 0xff, so the usual formats (opaque
+    // screenshots decode to RGB32) are hashed without a full-size copy.
+    const bool argbLayout = image.format() == QImage::Format_RGB32
+        || image.format() == QImage::Format_ARGB32;
+    const QImage pixels = argbLayout ? image : image.convertToFormat(QImage::Format_ARGB32);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    const qint32 size[] = {pixels.width(), pixels.height()};
+    hash.addData(QByteArrayView(reinterpret_cast<const char *>(size), sizeof size));
+    const qsizetype rowBytes = qsizetype(pixels.width()) * 4;
+    for (int y = 0; y < pixels.height(); ++y)
+        hash.addData(QByteArrayView(reinterpret_cast<const char *>(pixels.constScanLine(y)), rowBytes));
+    return QStringLiteral("image:") + QString::fromLatin1(hash.result().toHex());
+}
+
+QByteArray encodePng(const QImage &image)
+{
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    if (!image.save(&buffer, "PNG"))
+        return {};
+    return bytes;
+}
+
 } // namespace
 
-HistoryStore::HistoryStore(const QString &dbPath, int maxUnpinned, QObject *parent)
+HistoryStore::HistoryStore(const QString &dbPath, int maxUnpinned, int maxImages, QObject *parent)
     : QObject(parent)
     , m_dbPath(dbPath)
     , m_connectionName(QStringLiteral("history-") + QUuid::createUuid().toString(QUuid::WithoutBraces))
     , m_maxUnpinned(qMax(1, maxUnpinned))
+    , m_maxImages(qMax(0, maxImages))
 {
 }
 
@@ -50,7 +102,15 @@ bool HistoryStore::open()
         return false;
     }
 
-    return exec(QStringLiteral("PRAGMA journal_mode=WAL"))
+    // auto_vacuum only takes effect on a new database, before its first
+    // table; migrate() switches older databases over. INCREMENTAL, not FULL:
+    // FULL would move megabytes of other images around on every commit that
+    // deletes one; reclaimSpace() frees space only when there is a lot of it.
+    // The WAL file is cut back to 4 MiB after checkpoints, so one large image
+    // does not leave it big for as long as the app runs.
+    return exec(QStringLiteral("PRAGMA auto_vacuum = INCREMENTAL"))
+        && exec(QStringLiteral("PRAGMA journal_mode=WAL"))
+        && exec(QStringLiteral("PRAGMA journal_size_limit = 4194304"))
         && exec(QStringLiteral(
             "CREATE TABLE IF NOT EXISTS items ("
             "  id         INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -60,7 +120,62 @@ bool HistoryStore::open()
             "  created_at INTEGER NOT NULL"
             ")"))
         && exec(QStringLiteral(
-            "CREATE INDEX IF NOT EXISTS items_created_at ON items(created_at DESC)"));
+            "CREATE INDEX IF NOT EXISTS items_created_at ON items(created_at DESC)"))
+        && migrate();
+}
+
+bool HistoryStore::migrate()
+{
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName);
+    int version = 0;
+    {
+        QSqlQuery query(db);
+        if (!query.exec(QStringLiteral("PRAGMA user_version")) || !query.next()) {
+            qWarning("HistoryStore: cannot read the schema version: %s",
+                     qPrintable(query.lastError().text()));
+            return false;
+        }
+        version = query.value(0).toInt();
+    }
+    // A newer version keeps the columns this one uses.
+    if (version >= SchemaVersion)
+        return true;
+
+    // One transaction, so a failed upgrade leaves the database as it was.
+    bool ok = db.transaction();
+    if (ok && version < 1) {
+        // Appended, so the large image columns come last and reading the
+        // list, which skips them, never loads image data from disk. The
+        // small thumbnail comes before the full image, so loading it does
+        // not walk through the image's pages either.
+        ok = exec(QStringLiteral("ALTER TABLE items ADD COLUMN kind INTEGER NOT NULL DEFAULT 0"))
+            && exec(QStringLiteral("ALTER TABLE items ADD COLUMN width INTEGER NOT NULL DEFAULT 0"))
+            && exec(QStringLiteral("ALTER TABLE items ADD COLUMN height INTEGER NOT NULL DEFAULT 0"))
+            && exec(QStringLiteral("ALTER TABLE items ADD COLUMN thumbnail BLOB"))
+            && exec(QStringLiteral("ALTER TABLE items ADD COLUMN image BLOB"));
+    }
+    ok = ok && exec(QStringLiteral("PRAGMA user_version = %1").arg(SchemaVersion)) && db.commit();
+    if (!ok) {
+        db.rollback();
+        qWarning("HistoryStore: cannot upgrade %s to schema version %d", qPrintable(m_dbPath),
+                 SchemaVersion);
+        return false;
+    }
+
+    // Images take megabytes, and without auto_vacuum the file would keep its
+    // largest size after they are removed. A database made before images were
+    // supported can only be switched (to the mode open() asked for) by
+    // rebuilding it with VACUUM, which is quick now, while it holds only text.
+    // If that fails, it keeps working as before.
+    if (version < 1) {
+        QSqlQuery query(db);
+        const bool off = query.exec(QStringLiteral("PRAGMA auto_vacuum")) && query.next()
+            && query.value(0).toInt() == 0;
+        query.finish();
+        if (off)
+            exec(QStringLiteral("VACUUM"));
+    }
+    return true;
 }
 
 QList<ClipItem> HistoryStore::items() const
@@ -68,13 +183,17 @@ QList<ClipItem> HistoryStore::items() const
     QList<ClipItem> result;
     QSqlQuery query(QSqlDatabase::database(m_connectionName));
     query.exec(QStringLiteral(
-        "SELECT id, content, pinned, created_at FROM items ORDER BY created_at DESC, id DESC"));
+        "SELECT id, kind, content, pinned, created_at, width, height FROM items "
+        "ORDER BY created_at DESC, id DESC"));
     while (query.next()) {
         ClipItem item;
         item.id = query.value(0).toLongLong();
-        item.text = query.value(1).toString();
-        item.pinned = query.value(2).toBool();
-        item.createdAt = query.value(3).toLongLong();
+        item.kind = query.value(1).toInt() == KindImage ? ClipItem::Kind::Image : ClipItem::Kind::Text;
+        item.text = query.value(2).toString();
+        item.pinned = query.value(3).toBool();
+        item.createdAt = query.value(4).toLongLong();
+        if (item.kind == ClipItem::Kind::Image)
+            item.imageSize = QSize(query.value(5).toInt(), query.value(6).toInt());
         result.append(item);
     }
     return result;
@@ -101,6 +220,105 @@ void HistoryStore::addText(const QString &text)
     emit changed();
 }
 
+PreparedImage HistoryStore::prepareImage(const QByteArray &data)
+{
+    // A PNG over the size limit would be refused after decoding anyway.
+    if (isPng(data) && data.size() > MaxImageBytes)
+        return {};
+
+    QBuffer buffer;
+    buffer.setData(data);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    reader.setDecideFormatFromContent(true);
+    // Read from the header, before any pixels are decoded. (A format that
+    // can't tell still stays under Qt's own allocation limit, and the pixel
+    // limit is checked again below.)
+    const QSize size = reader.size();
+    if (size.isValid() && qint64(size.width()) * size.height() > MaxImagePixels)
+        return {};
+
+    QImage image;
+    if (!reader.read(&image))
+        return {};
+    return prepareImage(image, isPng(data) ? data : QByteArray());
+}
+
+PreparedImage HistoryStore::prepareImage(const QImage &image, const QByteArray &png)
+{
+    if (image.isNull() || qint64(image.width()) * image.height() > MaxImagePixels)
+        return {};
+
+    PreparedImage prepared;
+    prepared.png = isPng(png) ? png : encodePng(image);
+    if (prepared.png.isEmpty() || prepared.png.size() > MaxImageBytes)
+        return {};
+    prepared.size = image.size();
+    prepared.hash = hashOf(image);
+
+    prepared.thumbnail = prepared.png;
+    if (image.width() > ThumbnailMaxSize.width() || image.height() > ThumbnailMaxSize.height()) {
+        // At least 1 pixel each way, or a long thin strip would scale to nothing.
+        const QSize fitted = image.size().scaled(ThumbnailMaxSize, Qt::KeepAspectRatio).expandedTo({1, 1});
+        prepared.thumbnail = encodePng(image.scaled(fitted, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+    }
+    return prepared;
+}
+
+void HistoryStore::addImage(const PreparedImage &image, qint64 copiedAt)
+{
+    if (!image.isValid() || m_maxImages == 0)
+        return;
+    if (copiedAt == 0)
+        copiedAt = QDateTime::currentMSecsSinceEpoch();
+    else if (copiedAt <= m_clearedAt)
+        return; // copied before Clear all, which the user expects to remove it
+
+    // MAX keeps the newer time when two copies of the same picture finish
+    // preparing in the opposite order.
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral(
+        "INSERT INTO items (content, hash, pinned, created_at, kind, width, height, thumbnail, image) "
+        "VALUES ('', ?, 0, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(hash) DO UPDATE SET created_at = MAX(created_at, excluded.created_at)"));
+    query.addBindValue(image.hash);
+    query.addBindValue(copiedAt);
+    query.addBindValue(KindImage);
+    query.addBindValue(image.size.width());
+    query.addBindValue(image.size.height());
+    query.addBindValue(image.thumbnail);
+    query.addBindValue(image.png);
+    if (!query.exec()) {
+        qWarning("HistoryStore: image insert failed: %s", qPrintable(query.lastError().text()));
+        return;
+    }
+
+    prune();
+    emit changed();
+}
+
+QByteArray HistoryStore::imageData(qint64 id) const
+{
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral("SELECT image FROM items WHERE id = ? AND kind = ?"));
+    query.addBindValue(id);
+    query.addBindValue(KindImage);
+    if (query.exec() && query.next())
+        return query.value(0).toByteArray();
+    return {};
+}
+
+QImage HistoryStore::thumbnail(qint64 id) const
+{
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral("SELECT thumbnail FROM items WHERE id = ? AND kind = ?"));
+    query.addBindValue(id);
+    query.addBindValue(KindImage);
+    if (query.exec() && query.next())
+        return QImage::fromData(query.value(0).toByteArray(), "PNG");
+    return {};
+}
+
 void HistoryStore::setPinned(qint64 id, bool pinned)
 {
     QSqlQuery query(QSqlDatabase::database(m_connectionName));
@@ -120,18 +338,41 @@ void HistoryStore::remove(qint64 id)
     query.prepare(QStringLiteral("DELETE FROM items WHERE id = ?"));
     query.addBindValue(id);
     query.exec();
+    reclaimSpace();
     emit changed();
 }
 
 void HistoryStore::clearUnpinned()
 {
+    m_clearedAt = QDateTime::currentMSecsSinceEpoch();
     exec(QStringLiteral("DELETE FROM items WHERE pinned = 0"));
+    reclaimSpace();
+    emit changed();
+}
+
+void HistoryStore::clearUnpinned(ClipItem::Kind kind)
+{
+    const bool images = kind == ClipItem::Kind::Image;
+    if (images)
+        m_clearedAt = QDateTime::currentMSecsSinceEpoch();
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral("DELETE FROM items WHERE pinned = 0 AND kind = ?"));
+    query.addBindValue(images ? KindImage : KindText);
+    query.exec();
+    reclaimSpace();
     emit changed();
 }
 
 void HistoryStore::setMaxUnpinned(int maxUnpinned)
 {
     m_maxUnpinned = qMax(1, maxUnpinned);
+    prune();
+    emit changed();
+}
+
+void HistoryStore::setMaxImages(int maxImages)
+{
+    m_maxImages = qMax(0, maxImages);
     prune();
     emit changed();
 }
@@ -149,10 +390,56 @@ bool HistoryStore::exec(const QString &sql)
 
 void HistoryStore::prune()
 {
+    // Images first: they have a smaller limit of their own and also count
+    // toward the overall one. The other way round, the overall cut would
+    // delete old text to make room for images about to be deleted anyway.
     QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral(
+        "DELETE FROM items WHERE pinned = 0 AND kind = ? AND id NOT IN ("
+        "  SELECT id FROM items WHERE pinned = 0 AND kind = ?"
+        "  ORDER BY created_at DESC, id DESC LIMIT ?)"));
+    query.addBindValue(KindImage);
+    query.addBindValue(KindImage);
+    query.addBindValue(m_maxImages);
+    query.exec();
+
     query.prepare(QStringLiteral(
         "DELETE FROM items WHERE pinned = 0 AND id NOT IN ("
         "  SELECT id FROM items WHERE pinned = 0 ORDER BY created_at DESC, id DESC LIMIT ?)"));
     query.addBindValue(m_maxUnpinned);
     query.exec();
+
+    reclaimSpace();
+}
+
+void HistoryStore::reclaimSpace()
+{
+    // With auto_vacuum = INCREMENTAL, deleted pages stay in the file and are
+    // reused. That keeps a full history (one image in, one out) from
+    // rewriting megabytes on every copy. Once a lot is free, e.g. after
+    // Clear all, it goes back to the disk.
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName);
+    QSqlQuery query(db);
+    const auto pragma = [&query](const QString &name) {
+        return query.exec(QStringLiteral("PRAGMA ") + name) && query.next()
+            ? query.value(0).toLongLong()
+            : 0;
+    };
+    const qint64 freePages = pragma(QStringLiteral("freelist_count"));
+    const qint64 allPages = pragma(QStringLiteral("page_count"));
+    query.finish();
+    if (freePages < ReclaimMinPages || freePages * 4 < allPages)
+        return;
+
+    // incremental_vacuum frees one page per (column-less) row it returns,
+    // and Qt's driver steps such a statement only once per exec(). So run it
+    // once per free page, in one transaction so it is quick.
+    if (!db.transaction())
+        return;
+    QSqlQuery vacuum(db);
+    vacuum.prepare(QStringLiteral("PRAGMA incremental_vacuum"));
+    for (qint64 page = 0; page < freePages && vacuum.exec(); ++page) {
+    }
+    vacuum.finish();
+    db.commit();
 }

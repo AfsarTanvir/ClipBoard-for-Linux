@@ -6,23 +6,26 @@ A clipboard history manager for Linux (GNOME on Wayland), inspired by the Window
 > Please report problems in [Issues](https://github.com/AfsarTanvir/ClipBoard-for-Linux/issues).
 
 <p align="center">
-  <img src="screenshots/popup.png" alt="The clipboard history popup, opened with Super + V" width="380">
+  <img src="screenshots/images-popup-all.png" alt="The clipboard history popup, opened with Super + V" width="380">
 </p>
 
-Your history stays on your computer: the app has no network code and sends nothing anywhere.
+Your history, including copied pictures and screenshots, stays on your computer: the app has no
+network code and sends nothing anywhere.
 
 ## Features
 
 - Clipboard history that survives reboots (SQLite)
+- Images too: screenshots and copied pictures show as thumbnails and paste back as pictures
 - **Super + V** opens the history popup
+- Filter the popup to **All**, **Text**, **Images** or **Pinned**
 - Navigate with the mouse wheel or arrow keys; paste with **Enter** or a click
 - **1–9** in the popup pastes that item immediately
 - **Ctrl + Alt + 1 … 9** pastes item 1–9 without opening the popup
 - Pin items so they are never removed
-- Delete a single item, or clear all unpinned items
+- Delete a single item, or clear the unpinned items (all of them, or only text or only images)
 - Duplicate copies are merged and moved to the top
 - Copies marked secret by password managers are never stored
-- Copied files (Ctrl + C in Files) are skipped; only text is kept
+- Copied files (Ctrl + C in Files) are skipped; only text and pictures are kept
 
 ## Install (Ubuntu)
 
@@ -99,11 +102,17 @@ not used for it: `maxItems` then keeps all history and `auto` turns pasting off.
 |---|---|---|
 | Open / close the popup | Super + V, Esc | – |
 | Move | ↑ ↓ PgUp PgDn Home End | Wheel |
+| Show All / Text / Images / Pinned | ← →, Tab | The buttons at the top |
 | Paste the selected item | Enter, or 1–9 | Click |
 | Pin / unpin | P | Pin button |
 | Remove one item | Delete | ✕ button |
-| Clear all (pinned items stay) | Ctrl + Delete | "Clear all" |
+| Clear the unpinned items shown | Ctrl + Delete | "Clear all" / "Clear text" / "Clear images" |
 | Paste item N directly | Ctrl + Alt + N | – |
+
+The popup always opens on **All**, so the numbers on the cards are the ones Ctrl + Alt + N
+pastes. In another filter, 1–9 paste the items as numbered there, and clearing removes only
+that kind (in **Text**, only text). Pinned items are never cleared; `--clear-all` clears every
+unpinned item.
 
 Command line (talks to the running app):
 
@@ -121,12 +130,18 @@ clipboard-linux --quit
 ```ini
 [history]
 maxItems=100         ; unpinned items to keep (minimum 1; not a number: all kept)
+maxImages=25         ; unpinned images to keep, also counted in maxItems
+                     ; (0 = don't save images; not a number: none saved, none deleted)
 
 [paste]
 auto=true            ; false = only copy, you press Ctrl+V yourself
                      ; (true/false, yes/no, on/off, 1/0; anything else means off)
 keys=ctrl+v          ; ctrl+v | ctrl+shift+v (terminals) | shift+insert
 ```
+
+Images are stored as PNG in the history database: a screenshot usually takes 0.1–5 MB, so 25
+of them can add up to about 100 MB. Pictures larger than 50 megapixels or 32 MB are not saved.
+When images are removed, the file gives the space back once a few megabytes are free.
 
 ## How it works on Wayland
 

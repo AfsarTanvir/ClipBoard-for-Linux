@@ -5,6 +5,7 @@
 #include "Theme.h"
 #include "X11Activation.h"
 
+#include <QButtonGroup>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -18,13 +19,45 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <iterator>
+
 namespace {
 
-constexpr int PopupWidth = 380;
-constexpr int PopupHeight = 480;
+constexpr int PopupWidth = 400;
+constexpr int PopupHeight = 520;
 constexpr int CornerRadius = 10;
 // Second focus request if the window manager had not mapped the popup yet.
 constexpr int FocusRetryMs = 150;
+
+using Filter = HistoryFilterModel::Filter;
+
+// The chips at the top, in order, with what the list says when one is empty
+// and what the clear button is called there (none: pinned items are only
+// removed one by one).
+struct FilterChip
+{
+    Filter filter;
+    const char *label;
+    const char *emptyText;
+    const char *clearLabel;
+};
+
+constexpr FilterChip FilterChips[] = {
+    {Filter::All, "All", "Nothing here yet.\nCopy some text or an image and it will show up here.",
+     "Clear all"},
+    {Filter::Text, "Text", "No text yet.", "Clear text"},
+    {Filter::Images, "Images", "No images yet.\nTake a screenshot or copy a picture.", "Clear images"},
+    {Filter::Pinned, "Pinned", "Nothing pinned.\nPress P on an item to keep it here.", nullptr},
+};
+
+const FilterChip &chipFor(Filter filter)
+{
+    for (const FilterChip &chip : FilterChips) {
+        if (chip.filter == filter)
+            return chip;
+    }
+    return FilterChips[0];
+}
 
 QString popupStyleSheet()
 {
@@ -36,6 +69,12 @@ QString popupStyleSheet()
         }
         QPushButton#clearAll:hover { background: %4; }
         QPushButton#clearAll:disabled { color: %2; }
+        QPushButton#chip {
+            color: %2; background: transparent; border: 1px solid %5; border-radius: 11px;
+            min-height: 20px; padding: 0 12px;
+        }
+        QPushButton#chip:hover { color: %1; background: %3; }
+        QPushButton#chip:checked { color: %6; background: %7; border-color: %7; }
         QListView { background: transparent; border: none; outline: none; }
         QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
         QScrollBar::handle:vertical { background: %4; border-radius: 3px; min-height: 30px; }
@@ -43,7 +82,8 @@ QString popupStyleSheet()
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
     )")
         .arg(Theme::Text.name(), Theme::TextDim.name(), Theme::Card.name(),
-             Theme::CardSelected.name());
+             Theme::CardSelected.name(), Theme::Border.name(), Theme::OnAccent.name(),
+             Theme::Accent.name());
 }
 
 } // namespace
@@ -51,11 +91,13 @@ QString popupStyleSheet()
 PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
     , m_model(model)
+    , m_filterModel(new HistoryFilterModel(this))
 {
     setAttribute(Qt::WA_TranslucentBackground);
     setWindowTitle(QStringLiteral("Clipboard"));
     setFixedSize(PopupWidth, PopupHeight);
     setStyleSheet(popupStyleSheet());
+    m_filterModel->setSourceModel(m_model);
 
     auto *title = new QLabel(QStringLiteral("Clipboard"));
     title->setObjectName(QStringLiteral("title"));
@@ -63,35 +105,64 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     m_clearAllButton = new QPushButton(QStringLiteral("Clear all"));
     m_clearAllButton->setObjectName(QStringLiteral("clearAll"));
     m_clearAllButton->setFocusPolicy(Qt::NoFocus);
-    m_clearAllButton->setToolTip(QStringLiteral("Remove everything except pinned items (Ctrl+Delete)"));
-    connect(m_clearAllButton, &QPushButton::clicked, this, &PopupWindow::clearAllRequested);
+    connect(m_clearAllButton, &QPushButton::clicked, this, &PopupWindow::requestClear);
 
     auto *header = new QHBoxLayout;
     header->addWidget(title);
     header->addStretch();
     header->addWidget(m_clearAllButton);
 
+    // Filter chips. They never take focus, so the keys keep going to the list.
+    m_filterButtons = new QButtonGroup(this);
+    auto *chips = new QHBoxLayout;
+    chips->setSpacing(6);
+    for (const FilterChip &chip : FilterChips) {
+        auto *button = new QPushButton(QString::fromUtf8(chip.label));
+        button->setObjectName(QStringLiteral("chip"));
+        button->setCheckable(true);
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setCursor(Qt::PointingHandCursor);
+        m_filterButtons->addButton(button, int(chip.filter));
+        chips->addWidget(button);
+    }
+    chips->addStretch();
+    m_filterButtons->button(int(Filter::All))->setChecked(true);
+    connect(m_filterButtons, &QButtonGroup::idClicked, this,
+            [this](int id) { setFilter(Filter(id)); });
+
     m_list = new QListView;
-    m_list->setModel(m_model);
-    m_list->setItemDelegate(new ItemDelegate(m_list));
+    m_list->setModel(m_filterModel);
+    m_delegate = new ItemDelegate(m_list);
+    m_list->setItemDelegate(m_delegate);
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_list->setUniformItemSizes(true);
+    // Cards are as tall as their content, which depends on the width the
+    // text wraps in. The delegate measures as if the scroll bar were always
+    // there, so heights don't change when it appears; wordWrap makes the
+    // list lay the cards out again whenever its width does change (Adjust
+    // alone only reacts to height changes in a vertical list).
+    m_list->setUniformItemSizes(false);
+    m_list->setResizeMode(QListView::Adjust);
+    m_list->setWordWrap(true);
     m_list->setMouseTracking(true);
     m_list->viewport()->setAttribute(Qt::WA_Hover);
     m_list->installEventFilter(this);
     m_list->viewport()->installEventFilter(this);
 
-    m_emptyLabel = new QLabel(QStringLiteral("Nothing here yet.\nCopy some text and it will show up here."));
+    m_emptyLabel = new QLabel;
     m_emptyLabel->setObjectName(QStringLiteral("empty"));
     m_emptyLabel->setAlignment(Qt::AlignCenter);
+    m_emptyLabel->setWordWrap(true);
+    // The stack gives keyboard focus to the label while a filter is empty,
+    // so it needs the same key handling as the list (Esc, Left/Right...).
+    m_emptyLabel->installEventFilter(this);
 
     m_stack = new QStackedWidget;
     m_stack->addWidget(m_list);
     m_stack->addWidget(m_emptyLabel);
 
-    auto *hint = new QLabel(QStringLiteral("Enter paste · P pin · Del remove · Esc close"));
+    auto *hint = new QLabel(QStringLiteral("Enter paste · P pin · Del remove · ← → filter · Esc close"));
     hint->setObjectName(QStringLiteral("hint"));
     hint->setAlignment(Qt::AlignCenter);
 
@@ -99,8 +170,26 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     layout->setContentsMargins(12, 12, 8, 10);
     layout->setSpacing(8);
     layout->addLayout(header);
+    layout->addLayout(chips);
     layout->addWidget(m_stack, 1);
     layout->addWidget(hint);
+
+    // Switching filters must not move or resize anything: the clear button
+    // keeps its space while hidden (Pinned has none, and the header row is
+    // as tall as the button), and is as wide as its longest label. Measured
+    // here, once it is in the window and gets the style sheet's padding.
+    QSizePolicy keepSpace = m_clearAllButton->sizePolicy();
+    keepSpace.setRetainSizeWhenHidden(true);
+    m_clearAllButton->setSizePolicy(keepSpace);
+    m_clearAllButton->ensurePolished();
+    int clearWidth = 0;
+    for (const FilterChip &chip : FilterChips) {
+        if (chip.clearLabel) {
+            m_clearAllButton->setText(QString::fromUtf8(chip.clearLabel));
+            clearWidth = qMax(clearWidth, m_clearAllButton->sizeHint().width());
+        }
+    }
+    m_clearAllButton->setFixedWidth(clearWidth);
 
     // Remember the selected row so it survives the model reloading after a
     // pin or delete.
@@ -109,7 +198,10 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
                 if (current.isValid())
                     m_lastRow = current.row();
             });
-    connect(m_model, &QAbstractItemModel::modelReset, this, [this] {
+    connect(m_filterModel, &QAbstractItemModel::modelReset, this, [this] {
+        // Also drops what the delegate keeps of removed items (a deleted
+        // screenshot must not stay in memory).
+        m_delegate->clearCache();
         restoreSelection();
         updateEmptyState();
     });
@@ -125,9 +217,9 @@ void PopupWindow::showPopup()
         move(area.center() - rect().center());
     }
 
-    m_lastRow = 0;
-    restoreSelection();
-    m_list->scrollToTop();
+    // Always open on All, so the numbers on the cards are the ones
+    // Ctrl+Alt+1..9 paste.
+    setFilter(Filter::All);
 
     show();
     raise();
@@ -153,17 +245,23 @@ void PopupWindow::toggle()
 
 bool PopupWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == m_list && event->type() == QEvent::KeyPress)
+    if ((watched == m_list || watched == m_emptyLabel) && event->type() == QEvent::KeyPress)
         return handleKey(static_cast<QKeyEvent *>(event));
 
     if (watched == m_list->viewport()) {
         switch (event->type()) {
         case QEvent::MouseButtonRelease:
             return handleClick(static_cast<QMouseEvent *>(event));
-        case QEvent::MouseMove:
-            // Repaint so the hovered pin / cross button highlights.
-            m_list->viewport()->update();
+        case QEvent::MouseMove: {
+            // Repaint the card under the pointer, so its hovered pin / cross
+            // button highlights. (The list repaints a card the pointer
+            // enters or leaves itself.)
+            const QPoint pos = static_cast<QMouseEvent *>(event)->position().toPoint();
+            const QModelIndex index = m_list->indexAt(pos);
+            if (index.isValid())
+                m_list->viewport()->update(m_list->visualRect(index));
             break;
+        }
         default:
             break;
         }
@@ -185,13 +283,21 @@ bool PopupWindow::handleKey(QKeyEvent *event)
         return true;
     case Qt::Key_Delete:
         if (event->modifiers() & Qt::ControlModifier)
-            emit clearAllRequested();
+            requestClear();
         else if (row >= 0)
             emit removeRequested(idAt(row));
         return true;
     case Qt::Key_P:
         if (row >= 0)
             emit pinToggleRequested(idAt(row));
+        return true;
+    case Qt::Key_Left:
+    case Qt::Key_Backtab:
+        stepFilter(-1);
+        return true;
+    case Qt::Key_Right:
+    case Qt::Key_Tab:
+        stepFilter(+1);
         return true;
     default:
         break;
@@ -227,7 +333,8 @@ bool PopupWindow::handleClick(QMouseEvent *event)
     if (!index.isValid())
         return false;
 
-    const QRect itemRect = m_list->visualRect(index);
+    // The same rect the delegate paints the buttons in.
+    const QRect itemRect = ItemDelegate::layoutRect(m_list, m_list->visualRect(index));
     const QPoint pos = event->position().toPoint();
     if (ItemDelegate::pinButtonRect(itemRect).contains(pos))
         emit pinToggleRequested(idAt(index.row()));
@@ -248,25 +355,71 @@ void PopupWindow::activateRow(int row)
     emit pasteRequested(id);
 }
 
+void PopupWindow::setFilter(Filter filter)
+{
+    m_filterModel->setFilter(filter);
+    if (QAbstractButton *chip = m_filterButtons->button(int(filter)))
+        chip->setChecked(true);
+    m_lastRow = 0;
+    restoreSelection();
+    m_list->scrollToTop();
+    updateEmptyState();
+}
+
+void PopupWindow::stepFilter(int step)
+{
+    const int count = int(std::size(FilterChips));
+    int current = 0;
+    for (int i = 0; i < count; ++i) {
+        if (FilterChips[i].filter == m_filterModel->filter())
+            current = i;
+    }
+    setFilter(FilterChips[(current + step + count) % count].filter);
+}
+
 void PopupWindow::restoreSelection()
 {
-    const int count = m_model->rowCount();
+    const int count = m_filterModel->rowCount();
     if (count == 0)
         return;
     const int row = qBound(0, m_lastRow, count - 1);
-    m_list->setCurrentIndex(m_model->index(row));
+    m_list->setCurrentIndex(m_filterModel->index(row, 0));
 }
 
 void PopupWindow::updateEmptyState()
 {
-    const bool empty = m_model->rowCount() == 0;
-    m_stack->setCurrentWidget(empty ? static_cast<QWidget *>(m_emptyLabel) : m_list);
-    m_clearAllButton->setEnabled(!empty);
+    const FilterChip &chip = chipFor(m_filterModel->filter());
+    const int rows = m_filterModel->rowCount();
+    m_emptyLabel->setText(QString::fromUtf8(chip.emptyText));
+    m_stack->setCurrentWidget(rows == 0 ? static_cast<QWidget *>(m_emptyLabel) : m_list);
+
+    // The button clears what the filter shows, and says so: in Images it
+    // must not take the text history with it.
+    m_clearAllButton->setVisible(chip.clearLabel != nullptr);
+    if (chip.clearLabel) {
+        m_clearAllButton->setText(QString::fromUtf8(chip.clearLabel));
+        m_clearAllButton->setToolTip(m_filterModel->filter() == Filter::All
+                                         ? QStringLiteral("Remove everything except pinned items (Ctrl+Delete)")
+                                         : QStringLiteral("Remove the items shown here, except pinned ones (Ctrl+Delete)"));
+    }
+    bool anyUnpinned = false;
+    for (int row = 0; row < rows && !anyUnpinned; ++row)
+        anyUnpinned = !m_filterModel->index(row, 0).data(HistoryModel::PinnedRole).toBool();
+    m_clearAllButton->setEnabled(anyUnpinned);
+}
+
+void PopupWindow::requestClear()
+{
+    if (chipFor(m_filterModel->filter()).clearLabel)
+        emit clearRequested(m_filterModel->filter());
 }
 
 qint64 PopupWindow::idAt(int row) const
 {
-    const ClipItem *item = m_model->itemAt(row);
+    const QModelIndex index = m_filterModel->index(row, 0);
+    if (!index.isValid())
+        return 0;
+    const ClipItem *item = m_model->itemAt(m_filterModel->mapToSource(index).row());
     return item ? item->id : 0;
 }
 

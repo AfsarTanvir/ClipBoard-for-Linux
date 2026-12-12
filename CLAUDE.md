@@ -5,7 +5,7 @@ Guidance for Claude Code when working in this repository.
 ## What this is
 
 `clipboard-linux` is a clipboard history manager for GNOME on Wayland, modelled on the
-Windows **Win + V** popup. One binary is both the background service (daemon) and its
+Windows **Win + V** popup. It keeps text and images. One binary is both the background service (daemon) and its
 command-line client. It is written in C++20 with Qt 6 (Widgets, SQL, D-Bus), stores history
 in SQLite, and uses libxcb and the kernel's `/dev/uinput` to work around Wayland's limits.
 
@@ -82,8 +82,10 @@ doc/                      local notes, gitignored, never committed
 
 Every new `.h`/`.cpp` must be added to `add_executable(clipboard-linux …)` in
 [CMakeLists.txt](CMakeLists.txt) by hand (no globbing). The test target compiles
-`src/HistoryStore.cpp` directly and links only `Qt6::Sql` and `Qt6::Test`, so if
-`HistoryStore` gains new dependencies, update `test_history_store` too.
+`src/HistoryStore.cpp` directly and links only `Qt6::Gui` (QImage), `Qt6::Sql` and `Qt6::Test`,
+so if `HistoryStore` gains new dependencies, update `test_history_store` too. Configure a
+separate folder for development (`-B build-dev`, gitignored like `build/`): `install.sh`
+reconfigures `build/` with `BUILD_TESTING=OFF`.
 
 ## How it works
 
@@ -111,11 +113,14 @@ Every new `.h`/`.cpp` must be added to `add_executable(clipboard-linux …)` in
 copy in any app
   → QClipboard::dataChanged → ClipboardWatcher::onClipboardChanged
   → textCopied(text) → HistoryStore::addText → changed()
-  → HistoryModel::reload (full model reset) → PopupWindow list repaints
+    or imageCopied(bytes) → Daemon::saveImage → worker thread: HistoryStore::prepareImage
+       → back on the GUI thread: HistoryStore::addImage(prepared, copiedAt) → changed()
+  → HistoryModel::reload (full model reset) → HistoryFilterModel → PopupWindow list repaints
 
 Super+V (GNOME custom shortcut) → gdbus → Daemon::Toggle → PopupWindow::toggle
 user picks an item → PopupWindow hides, emits pasteRequested(id)
-  → Daemon::pasteItem → ClipboardWatcher::setText (clipboard now holds the item)
+  → Daemon::pasteItem → ClipboardWatcher::setText, or setImage with the PNG from
+    HistoryStore::imageData (clipboard now holds the item)
   → Paster::paste (waits for modifiers to be released, then presses Ctrl+V via uinput)
 ```
 
@@ -126,18 +131,36 @@ The background service. Owns, by value, the `HistoryStore`, `ClipboardWatcher`,
 `HistoryModel`, `PopupWindow` and `Paster`, and wires their signals together in its
 constructor. Reads settings there too. `start()` connects to the session bus, claims the
 service name, opens the database, reloads the model and exports itself. Private helpers:
-`pasteItem(id)`, `togglePin(id)` and `findItem(id)` (a linear search over the model's rows).
+`pasteItem(id)`, `togglePin(id)`, `findItem(id)` (a linear search over the model's rows),
+`clear(filter)` (the popup's clear button: All → `clearUnpinned()`, Text/Images →
+`clearUnpinned(kind)`, Pinned → nothing) and `saveImage(bytes)`. Decoding, hashing and
+encoding a 4K screenshot takes about half a second, so `saveImage` runs
+`HistoryStore::prepareImage` on `QThreadPool::globalInstance()` and only the database write
+comes back to the GUI thread (`QPromise` + `QFuture::then(this, …)`, so a result arriving
+after the daemon is gone is dropped). The copy time is taken before the work starts, so the
+history order is the copy order even when a later copy is quicker to prepare.
 
 **`ClipboardWatcher`** ([src/ClipboardWatcher.cpp](src/ClipboardWatcher.cpp))
 Listens to `QClipboard::dataChanged` for the `Clipboard` mode (not the primary selection) and
-emits `textCopied` when `mime->hasText()`, so pure images are ignored. It drops copies whose
+emits `textCopied`, or `imageCopied` when `isImageCopy` says the copy is a picture: image data
+and either no (or blank) text, or only one address as text: a single word with a URI scheme,
+such as `https:`, `file:` or `blob:` (Firefox's "Copy Image", web apps); any HTML must then
+contain `<img`. LibreOffice Calc offers a picture of copied cells too, with their text (and a
+table as HTML), so those stay text. `imageCopied` carries the raw bytes, not a decoded image
+(decoding is the worker thread's job): `image/png` when offered (stored as is), otherwise the
+first `image/*` format `QImageReader` can read. `setImagesEnabled(false)` (from
+`history/maxImages=0`) skips images entirely; a copy that also has text is then recorded as
+text. It drops copies whose
 `x-kde-passwordManagerHint` MIME data is `secret` (KeePassXC, Bitwarden, KDE), and file copies
 from GNOME Files (`isFileCopy`: URLs plus `x-special/gnome-copied-files`, local or remote,
 because Ctrl+C in Files also offers the paths as text). KDE's `application/x-kde4-urilist` is
 deliberately not used: KIO adds it to copied web links too. A path copied as plain text, or a
 web link, is kept. `setText()`
 remembers the text in `m_ownText` so the next change it causes is not reported; this is what
-keeps pasting an old item from moving it to the top of the history.
+keeps pasting an old item from moving it to the top of the history. `setImage()` offers only
+`image/png`. While we own the clipboard, `hasImage()` is false for that (it looks for Qt's own
+image format), so the change it causes is not reported; `ownsClipboard()` is checked too, as a
+second guard (comparing pixels would mean decoding the image again).
 
 **`HistoryStore`** ([src/HistoryStore.cpp](src/HistoryStore.cpp))
 SQLite persistence through Qt SQL. Each instance opens its own named connection
@@ -146,28 +169,72 @@ mutation. Rules:
 - `addText` ignores blank text and text longer than `MaxTextLength` (1,000,000 characters).
 - Duplicates are detected by a SHA-256 hash of the UTF-8 text (`hash` column, `UNIQUE`); copying
   existing text updates its `created_at` instead of inserting (`ON CONFLICT(hash) DO UPDATE`).
-- `prune()` keeps the newest `maxUnpinned` unpinned items (minimum 1) and runs after an add,
-  after `setPinned`, and in `setMaxUnpinned`. Pinned items are never pruned.
-- `clearUnpinned()` deletes every unpinned row; `remove(id)` deletes one row, pinned or not.
+- Images are saved in two steps. The static `prepareImage(bytes)` / `prepareImage(image, png)`
+  touches no database, so it runs on a worker thread. It reads the claimed size from the
+  header (`QImageReader::size()`) before decoding, so a small file claiming a huge picture is
+  never decoded. It refuses images over `MaxImagePixels` (50 MP) or `MaxImageBytes` (32 MiB
+  of PNG), keeps PNG bytes as given (other formats are encoded to PNG), and makes a thumbnail
+  of at most `ThumbnailMaxSize` (720×280, twice what the popup shows). The hash is `image:` +
+  SHA-256 of the size and the ARGB32 pixels, so the same picture re-encoded by another app is
+  still a duplicate. `addImage(prepared, copiedAt)` then writes it (`MAX(created_at, …)` on
+  conflict, so two copies of one picture finishing out of order keep the newer time). It
+  ignores everything when `maxImages` is 0, and an image copied before the last clear of
+  images (`m_clearedAt`): it was still being prepared when the user cleared. The inline
+  `addImage(QImage, png)` does both steps on the calling thread (tests).
+- `items()` never reads the `image`/`thumbnail` BLOBs: `imageData(id)` (for pasting) and
+  `thumbnail(id)` (for painting) load one item's data on demand.
+- `prune()` keeps the newest `maxImages` unpinned images (minimum 0), then the newest
+  `maxUnpinned` unpinned items (minimum 1; images count toward both). Images go first, or the
+  overall cut would delete old text to make room for images about to be deleted anyway. It
+  runs after an add, after `setPinned`, and in `setMaxUnpinned`/`setMaxImages`. Pinned items
+  are never pruned.
+- `clearUnpinned()` deletes every unpinned row, `clearUnpinned(kind)` only text or only
+  images; `remove(id)` deletes one row, pinned or not.
+- `reclaimSpace()` runs after every delete. With `auto_vacuum = INCREMENTAL` freed pages stay
+  in the file and are reused; once at least `ReclaimMinPages` (1024) and a quarter of the file
+  are free, it gives them back with `PRAGMA incremental_vacuum`. Qt's driver steps a
+  column-less statement only once per `exec()`, and each step frees one page, so it is run
+  once per free page inside one transaction.
 - `items()` returns everything ordered `created_at DESC, id DESC`. Pinned items are **not**
   sorted to the top; they keep their place by time.
 
 **`HistoryModel`** ([src/HistoryModel.cpp](src/HistoryModel.cpp))
 Read-only `QAbstractListModel` caching `QList<ClipItem>`. Roles: `IdRole`, `TextRole`
-(also `DisplayRole`), `PinnedRole`, `CreatedAtRole`. `reload()` does a full
-`beginResetModel`/`endResetModel` on every store change. The constructor must not query the
+(also `DisplayRole`, which is "Image W × H" for an image, for screen readers), `PinnedRole`,
+`CreatedAtRole`, `IsImageRole`, `ImageSizeRole`, `ThumbnailRole` (a `QImage` loaded from the
+store on first paint and kept in a 16 MiB `QCache`; ids are never reused, so entries stay valid
+across reloads). `reload()` does a full `beginResetModel`/`endResetModel` on every store change
+and drops cached thumbnails of removed items (a deleted screenshot must not stay in memory).
+The constructor must not query the
 store: the store isn't open yet at that point, and `Daemon::start()` calls `reload()` after
-`open()`. Row numbers here are the numbers the user sees (row 0 = item 1).
+`open()`. Row numbers here are the numbers Ctrl+Alt+N and `PasteIndex` use (row 0 = item 1).
+
+**`HistoryFilterModel`** ([src/HistoryFilterModel.cpp](src/HistoryFilterModel.cpp))
+`QSortFilterProxyModel` between `HistoryModel` and the popup's list: `All`, `Text`, `Images` or
+`Pinned`. The popup's rows (number badges, keys 1–9) are proxy rows; `PopupWindow::idAt` maps
+them to the source. Uses `begin/endFilterChange` on Qt 6.10+ (`invalidateRowsFilter` is
+deprecated there) and `invalidateRowsFilter` before.
 
 **`PopupWindow`** ([src/PopupWindow.cpp](src/PopupWindow.cpp))
-Frameless, always-on-top `Qt::Tool` window (380×480, rounded, painted in `paintEvent`). Holds a
-`QListView` in a `QStackedWidget` with an empty-state label, a "Clear all" button and a hint
-line. All input goes through `eventFilter` → `handleKey` / `handleClick`:
-- Enter or click pastes; 1–9 (without Ctrl/Alt) pastes that row; P toggles pin; Delete removes;
-  Ctrl+Delete clears all; Esc hides. Arrow/Page/Home/End go to the list; every other key is
-  swallowed.
-- It emits `pasteRequested`, `pinToggleRequested`, `removeRequested`, `clearAllRequested` and
-  never touches the store itself.
+Frameless, always-on-top `Qt::Tool` window (400×520, rounded, painted in `paintEvent`). Holds a
+clear button, a row of filter chips (checkable `QPushButton`s in a `QButtonGroup`, never
+focused), a `QListView` over `HistoryFilterModel` in a `QStackedWidget` with an empty-state label
+(its text depends on the filter), and a hint line. The clear button follows the filter
+(`FilterChip::clearLabel`: "Clear all", "Clear text", "Clear images"; hidden on Pinned) and is
+disabled when the filter shows no unpinned item (`updateEmptyState`). It keeps its space while
+hidden and has a fixed width (its longest label), so switching filters never moves the layout. The list has
+non-uniform item sizes and `ResizeMode::Adjust`, because card heights depend on the width the
+text wraps in. All input goes through `eventFilter` → `handleKey` / `handleClick`; the
+empty-state label is filtered too, or keys would do nothing while a filter is empty:
+- Enter or click pastes; 1–9 (without Ctrl/Alt) pastes that row of the current filter; P
+  toggles pin; Delete removes; Ctrl+Delete does what the clear button does (`requestClear`);
+  Left/Right and Tab/Shift+Tab switch the filter; Esc hides. Up/Down/Page/Home/End go to the
+  list; every other key is swallowed.
+- `showPopup` always resets the filter to All, so card numbers match Ctrl+Alt+N.
+- It emits `pasteRequested`, `pinToggleRequested`, `removeRequested`, `clearRequested(filter)`
+  and never touches the store itself.
+- A mouse move repaints only the cards whose hover state changed, and every model reset
+  clears the delegate's caches (`ItemDelegate::clearCache`).
 - `activateRow` hides the popup **before** emitting `pasteRequested`, so focus returns to the
   target app before the paste keys are sent.
 - It hides itself when it loses activation (click elsewhere), like Windows.
@@ -176,12 +243,25 @@ line. All input goes through `eventFilter` → `handleKey` / `handleClick`:
 - `m_lastRow` keeps the selection across model resets after a pin or delete.
 
 **`ItemDelegate`** ([src/ItemDelegate.cpp](src/ItemDelegate.cpp))
-Paints each row as a card: number badge for rows 1–9, up to `PreviewLines` (3) elided lines of
-text, pin and delete buttons. The static `pinButtonRect` / `deleteButtonRect` are the hit areas
-`PopupWindow::handleClick` uses, so painting and click handling share one geometry.
+Paints each row as a card, as tall as its content: number badge for rows 1–9 (the column is
+kept on every card so content lines up), then the text word-wrapped with `QTextLayout` to at
+most `PreviewLines` (3) lines (the first beside the buttons, the rest full width; only the first
+1000 characters are laid out) or the thumbnail scaled into the column (at most
+`ImageMaxHeight`, never enlarged, checkerboard behind transparency), then a dim info line
+(age, image size, character count when truncated), and pin and delete buttons (`ButtonSize`
+22). A text line is narrowed to leave room for the buttons while it is above their bottom edge.
+`sizeHint` and `paint` use the same helpers (`contentArea`, `preview`, `thumbnailSize`) so
+heights match what is painted. Both lay a card out in `layoutRect`: the list's width minus the
+scroll bar whether or not it shows, so cards keep their height when the scroll bar appears
+(the list would not lay them out again). The static `pinButtonRect` / `deleteButtonRect`,
+applied to `layoutRect`, are the hit areas `PopupWindow::handleClick` uses, so painting and
+click handling share one geometry. Wrapped text (500 items) and thumbnails smooth-scaled
+once to the shown size and device pixel ratio (16 MiB) are cached per item id; the popup
+clears both on every history change.
 
 **`Theme`** ([include/Theme.h](include/Theme.h))
-Header-only dark palette (Windows 11 clipboard look). Use these colours instead of literals.
+Header-only dark palette (Windows 11 clipboard look), including `OnAccent` (text on the
+selected chip) and the checkerboard colours. Use these colours instead of literals.
 
 **`Paster`** ([src/Paster.cpp](src/Paster.cpp))
 Creates a virtual keyboard on `/dev/uinput` once at startup (the compositor needs time to notice
@@ -226,22 +306,36 @@ if the name is taken, it logs "already running" and `main` exits with 1.
 
 ## Database
 
-`~/.local/share/clipboard-linux/history.db`, WAL mode, created in `HistoryStore::open()`:
+`~/.local/share/clipboard-linux/history.db`, WAL mode with `journal_size_limit` 4 MiB (one
+large image must not leave the WAL file big), `auto_vacuum = INCREMENTAL` (FULL would move
+megabytes of other images on every commit that deletes one; `reclaimSpace()` shrinks the file
+once a lot is free), set up in `HistoryStore::open()`. Schema version 1
+(`PRAGMA user_version`):
 
 ```sql
 CREATE TABLE IF NOT EXISTS items (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  content    TEXT    NOT NULL,
-  hash       TEXT    NOT NULL UNIQUE,   -- SHA-256 hex of the UTF-8 content
+  content    TEXT    NOT NULL,           -- the text; '' for images
+  hash       TEXT    NOT NULL UNIQUE,    -- SHA-256 hex of the UTF-8 text, or 'image:' + pixel hash
   pinned     INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL           -- ms since epoch; refreshed on re-copy
+  created_at INTEGER NOT NULL,           -- ms since epoch; refreshed on re-copy
+  -- added by version 1:
+  kind       INTEGER NOT NULL DEFAULT 0, -- 0 text, 1 image
+  width      INTEGER NOT NULL DEFAULT 0, -- image size in pixels
+  height     INTEGER NOT NULL DEFAULT 0,
+  thumbnail  BLOB,                       -- at most 720x280, PNG
+  image      BLOB                        -- the full image, PNG
 );
 CREATE INDEX IF NOT EXISTS items_created_at ON items(created_at DESC);
 ```
 
-There is no schema version or migration code; `CREATE TABLE IF NOT EXISTS` will not alter
-an existing table. Any schema change needs a migration path for databases users already have
-(e.g. `PRAGMA user_version` checks in `open()`) and a test in `survivesReopen` style.
+`open()` creates the version 0 table (0.1/0.2 had no version) and `migrate()` upgrades it in
+one transaction: version 0 → 1 appends the five columns (BLOBs last, so reading the list never
+loads image pages, and the thumbnail before the image, so loading it doesn't walk through the
+image's pages), then turns on `auto_vacuum` with a one-time `VACUUM` (quick while the
+history is text only; a failure there only logs). Older versions of the app still open a
+version 1 database; they show images as empty cards. Any further schema change adds a step
+to `migrate()`, bumps `SchemaVersion`, and gets a test like `upgradesTextOnlyDatabase`.
 
 ## Settings
 
@@ -255,7 +349,8 @@ without one the caller's default applies. A key deleted from the new file theref
 from the old file until that file is deleted. No file is ever moved or rewritten. If the
 caller's `isValid` check rejects the deciding value, it is reported, lower files are not used
 (so a typo can't bring back an older value) and `Lookup::rejected` lets the caller pick a safe
-fallback: `maxItemsSetting()` keeps all history, `autoPasteSetting()` turns pasting off. Read new settings through
+fallback: `maxItemsSetting()` keeps all history, `maxImagesSetting()` stops saving images
+without deleting any, `autoPasteSetting()` turns pasting off. Read new settings through
 `setting()` or `lookup()` too. The path
 depends on the organization and application names set in `setAppInfo()`; changing either moves
 users' settings. `uninstall.sh --purge` deletes this folder, the history folder, the state
@@ -274,6 +369,7 @@ running, so the scripts can race it.
 | Key | Default | Meaning |
 |---|---|---|
 | `history/maxItems` | `100` | unpinned items to keep; numbers below 1 mean 1. A value that isn't a number is reported (`Daemon: ignoring invalid …`) and nothing is pruned until it is fixed |
+| `history/maxImages` | `25` | unpinned images to keep (they also count toward `maxItems`); `0` = images are not read or saved. A value that isn't a number is reported, no images are saved and none are pruned (a typo must not start keeping screenshots someone turned off) |
 | `paste/auto` | `true` | `false` = only put the item on the clipboard. Accepts true/false, 1/0, yes/no, on/off; anything else counts as off |
 | `paste/keys` | `ctrl+v` | `ctrl+v`, `ctrl+shift+v` (terminals) or `shift+insert`; anything else falls back to `ctrl+v` |
 
@@ -317,12 +413,21 @@ of focusing it.
   ([tests/test_history_store.cpp](tests/test_history_store.cpp), `QTEST_GUILESS_MAIN`, a fresh
   SQLite file per test in a `QTemporaryDir`). Existing cases: `addsNewestFirst`,
   `ignoresBlankText`, `duplicateMovesToTop`, `capsUnpinnedButKeepsPinned`,
-  `clearUnpinnedKeepsPinned`, `removeDeletesOneItem`, `survivesReopen`, `emitsChanged`.
+  `clearUnpinnedKeepsPinned`, `removeDeletesOneItem`, `survivesReopen`, `addsImage`,
+  `keepsGivenPng`, `textHasNoImageData`, `thumbnailIsSmall`, `duplicateImageMovesToTop`,
+  `ignoresNullImage`, `capsImagesButKeepsPinned`, `imagesCountTowardMaxItems`,
+  `zeroMaxImagesSavesNone`, `imageSurvivesReopen`, `upgradesTextOnlyDatabase`,
+  `pruningImagesKeepsText`, `setMaxImagesPrunes`, `refusesHugeImageBeforeDecoding`,
+  `refusesPngOverByteLimit`, `storesOtherFormatsAsPng`, `keepsCopyOrder`,
+  `dropsImageCopiedBeforeClear`, `clearsOneKind`, `givesSpaceBackAfterClear`, `emitsChanged`.
+  Test images are built in code (`testImage`, `noiseImage`), never read from disk.
 - Tests that depend on ordering sleep a few ms (`QThread::msleep(2)`) between adds, because
   order comes from millisecond timestamps.
 - Any change to `HistoryStore` behaviour needs a test here.
 - The watcher, popup, D-Bus and paste paths have no automated tests; they need a real GNOME
-  Wayland session to check by hand (copy text, Super+V, pick an item, see it pasted). Say so
+  Wayland session to check by hand (copy text and a screenshot, Super+V, pick an item, see it
+  pasted; ← → through the filters). Whether GNOME mirrors image copies between Wayland apps
+  and XWayland is part of that check. Say so
   when a change can't be verified in the current environment.
 
 ## Conventions

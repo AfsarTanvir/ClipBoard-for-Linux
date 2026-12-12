@@ -1,17 +1,22 @@
 #include "Daemon.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDir>
 #include <QFileInfo>
+#include <QFuture>
 #include <QProcess>
+#include <QPromise>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QThreadPool>
 
 #include <functional>
 #include <limits>
+#include <memory>
 
 namespace {
 
@@ -99,6 +104,26 @@ int maxItemsSetting()
     return DefaultMaxItems;
 }
 
+// history/maxImages: unpinned images to keep, 0 = don't save images (numbers
+// below 0 mean 0). Returns -1 for a value that isn't a number: images are then
+// not saved (a typo must not start keeping screenshots someone meant to turn
+// off) but none are deleted either.
+int maxImagesSetting()
+{
+    const Lookup result = lookup(QStringLiteral("history/maxImages"), [](const QVariant &value) {
+        bool ok = false;
+        value.toInt(&ok);
+        return ok;
+    });
+    if (result.found)
+        return qMax(0, result.value.toInt());
+    if (result.rejected) {
+        qWarning("Daemon: not saving images until history/maxImages is fixed");
+        return -1;
+    }
+    return HistoryStore::DefaultMaxImages;
+}
+
 // paste/auto: true/false, 1/0, yes/no or on/off. Pasting sends keystrokes to
 // another app, so a value we can't read means off, never on.
 bool autoPasteSetting()
@@ -132,8 +157,14 @@ bool autoPasteSetting()
 } // namespace
 
 Daemon::Daemon(const QString &dbPath, QObject *parent)
+    : Daemon(dbPath, maxImagesSetting(), parent)
+{
+}
+
+Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     : QObject(parent)
-    , m_store(dbPath, maxItemsSetting())
+    , m_store(dbPath, maxItemsSetting(),
+              maxImages < 0 ? std::numeric_limits<int>::max() : maxImages)
     , m_model(&m_store)
     , m_popup(&m_model)
 {
@@ -141,12 +172,15 @@ Daemon::Daemon(const QString &dbPath, QObject *parent)
     m_paster.setKeys(Paster::keysFromString(
         setting(QStringLiteral("paste/keys"), QStringLiteral("ctrl+v")).toString()));
 
+    // Not even read from the clipboard when they aren't saved.
+    m_watcher.setImagesEnabled(maxImages > 0);
     connect(&m_watcher, &ClipboardWatcher::textCopied, &m_store, &HistoryStore::addText);
+    connect(&m_watcher, &ClipboardWatcher::imageCopied, this, &Daemon::saveImage);
 
     connect(&m_popup, &PopupWindow::pasteRequested, this, &Daemon::pasteItem);
     connect(&m_popup, &PopupWindow::pinToggleRequested, this, &Daemon::togglePin);
     connect(&m_popup, &PopupWindow::removeRequested, &m_store, &HistoryStore::remove);
-    connect(&m_popup, &PopupWindow::clearAllRequested, this, &Daemon::ClearAll);
+    connect(&m_popup, &PopupWindow::clearRequested, this, &Daemon::clear);
 }
 
 bool Daemon::start()
@@ -211,9 +245,63 @@ void Daemon::pasteItem(qint64 id)
     const auto item = findItem(id);
     if (!item)
         return;
-    m_watcher.setText(item->text);
+    if (item->kind == ClipItem::Kind::Image) {
+        const QByteArray png = m_store.imageData(id);
+        if (png.isEmpty()) {
+            qWarning("Daemon: image %lld could not be read from the history", id);
+            return;
+        }
+        m_watcher.setImage(png);
+    } else {
+        m_watcher.setText(item->text);
+    }
     if (m_autoPaste)
         m_paster.paste();
+}
+
+void Daemon::saveImage(const QByteArray &data)
+{
+    // Decoding, hashing and encoding a 4K screenshot takes about half a
+    // second (more when it has to be converted to PNG), which would freeze
+    // the popup and the shortcuts. So it runs on a worker thread, and only
+    // the database write comes back here. The copy time is taken now, so a
+    // later copy that is quicker to save still ends up above it.
+    const qint64 copiedAt = QDateTime::currentMSecsSinceEpoch();
+    auto promise = std::make_shared<QPromise<PreparedImage>>();
+    // With `this` as the context, a result that arrives after the daemon is
+    // gone (quitting) is dropped instead of used.
+    promise->future().then(this, [this, copiedAt](const PreparedImage &image) {
+        if (!image.isValid()) {
+            qWarning("Daemon: a copied image was not saved: unreadable, or larger than %lld "
+                     "pixels or %lld bytes as PNG",
+                     HistoryStore::MaxImagePixels, qint64(HistoryStore::MaxImageBytes));
+            return;
+        }
+        m_store.addImage(image, copiedAt);
+    });
+    QThreadPool::globalInstance()->start([promise, data] {
+        promise->start();
+        promise->addResult(HistoryStore::prepareImage(data));
+        promise->finish();
+    });
+}
+
+void Daemon::clear(HistoryFilterModel::Filter filter)
+{
+    // The popup's clear button clears what its filter shows.
+    switch (filter) {
+    case HistoryFilterModel::Filter::All:
+        m_store.clearUnpinned();
+        break;
+    case HistoryFilterModel::Filter::Text:
+        m_store.clearUnpinned(ClipItem::Kind::Text);
+        break;
+    case HistoryFilterModel::Filter::Images:
+        m_store.clearUnpinned(ClipItem::Kind::Image);
+        break;
+    case HistoryFilterModel::Filter::Pinned:
+        break; // pinned items are only ever removed one by one
+    }
 }
 
 void Daemon::togglePin(qint64 id)
