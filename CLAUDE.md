@@ -74,7 +74,10 @@ packaging/                udev rule, autostart .desktop, GNOME shortcut installe
                           installed as clipboard-linux-shortcuts), stop-daemon.sh (quit a
                           running daemon and wait, used by both scripts)
 packaging/deb/            .deb maintainer scripts: postinst starts the app in every logged-in
-                          desktop session (systemd-run --user), prerm stops it on removal
+                          desktop session (systemd-run --user), prerm stops it on removal.
+                          postinst also takes over a per-user install.sh copy: its autostart
+                          entry (same name as ours, so it would win) and its ~/.local/bin
+                          programs are renamed to *.replaced-by-deb, as that user
 packaging/build-deb*.sh   build the .deb with CPack (INSTALL_SYSTEM_FILES=ON, prefix /usr)
 install.sh / uninstall.sh per-user install into ~/.local, uses sudo for the udev rule
 doc/                      local notes, gitignored, never committed

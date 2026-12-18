@@ -14,6 +14,42 @@ as_user() {
         DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
 }
 
+# A copy installed per user with install.sh has its own login entry,
+# ~/.config/autostart/clipboard-linux.desktop. It has the same name as ours in
+# /etc/xdg/autostart, so it hides ours and the old copy would start at every
+# login. Switch that copy off: rename its login entry, and its programs in
+# ~/.local/bin, which come before /usr/bin in PATH, so typing clipboard-linux
+# would still run the old one. Nothing is deleted. Done as that user, so a
+# symlinked folder can't make root read or rename anything else.
+take_over_user_installs() {
+    command -v runuser >/dev/null 2>&1 || return 0
+
+    # Local accounts only: enumerating a network directory could take long.
+    awk -F: '$3 >= 1000 && $3 < 65534 { print $1 ":" $6 }' /etc/passwd |
+    while IFS=: read -r user home; do
+        entry="$home/.config/autostart/clipboard-linux.desktop"
+        [ -f "$entry" ] || continue
+        program=$(runuser -u "$user" -- sed -n 's/^Exec=\([^ ]*\).*/\1/p' "$entry" 2>/dev/null \
+            | head -n 1) || continue
+        case "$program" in
+            /usr/bin/clipboard-linux | "") continue ;; # ours, or not an entry we wrote
+            */clipboard-linux) ;;
+            *) continue ;;
+        esac
+
+        runuser -u "$user" -- mv -f "$entry" "$entry.replaced-by-deb" 2>/dev/null || continue
+        case "$program" in
+            "$home"/*)
+                for old in "$program" "$(dirname "$program")/clipboard-linux-shortcuts"; do
+                    [ -f "$old" ] || continue
+                    runuser -u "$user" -- mv -f "$old" "$old.replaced-by-deb" 2>/dev/null || true
+                done
+                ;;
+        esac
+        echo "Replaced $user's own copy ($program) with this package; its history and settings are kept."
+    done
+}
+
 # Starts the app (restarting an older version after an upgrade) for every
 # user logged in to a desktop right now. Later logins start it from
 # /etc/xdg/autostart.
@@ -61,6 +97,9 @@ if [ "$1" = "configure" ]; then
         udevadm trigger --name-match=uinput || true
     fi
 
+    # Before starting: the running copy of a taken-over install is then
+    # replaced by this version like any older version.
+    take_over_user_installs || true
     start_for_logged_in_users || true
 
     cat <<'MSG'

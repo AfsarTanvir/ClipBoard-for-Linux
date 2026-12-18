@@ -40,21 +40,30 @@ For Ubuntu **24.04** or **26.04** with the GNOME desktop.
    | 24.04 | `clipboard-linux_<version>_ubuntu24.04_amd64.deb` |
    | 26.04 | `clipboard-linux_<version>_ubuntu26.04_amd64.deb` |
 
-2. Install it from the folder you downloaded it to (keep the `./`):
+2. Double-click the downloaded file. App Center opens: click **Install** and enter your
+   password.
+
+   Or in a terminal, from the folder you downloaded it to (keep the `./`):
 
    ```bash
    cd ~/Downloads
    sudo apt install ./clipboard-linux_*_ubuntu24.04_amd64.deb
    ```
 
-That's all. The app starts right away and starts again automatically every time you log in,
-including after a restart or shutdown. Copy some text and press **Super + V**.
+That's all: there is nothing to set up. The app starts right away and starts again
+automatically every time you log in, including after a restart or shutdown. Copy some text or
+take a screenshot and press **Super + V**.
 
 It runs in the background with no window. The first time it runs, it adds the
 keyboard shortcuts (**Super + V**, **Ctrl + Alt + 1 … 9**) and moves GNOME's notification list
 from Super + V to **Super + M**.
 
-**Update:** install the newer `.deb` the same way; the running app is restarted on the new version.
+**Update:** install the newer `.deb` the same way (double-click, **Install**). The running app is
+restarted on the new version; your history, pinned items, settings and shortcuts are kept.
+
+If you installed from source with `install.sh` before, installing the `.deb` replaces that copy:
+its login entry and its programs in `~/.local/bin` are renamed to `….replaced-by-deb` (not
+deleted), so only the installed version runs. Your history and settings are kept.
 
 **Uninstall:**
 
