@@ -40,6 +40,10 @@ For Ubuntu **24.04** or **26.04** with the GNOME desktop.
    | 24.04 | `clipboard-linux_<version>_ubuntu24.04_amd64.deb` |
    | 26.04 | `clipboard-linux_<version>_ubuntu26.04_amd64.deb` |
 
+   On another Ubuntu version? These packages are made and tested only for 24.04 and 26.04.
+   [Open an issue](https://github.com/AfsarTanvir/ClipBoard-for-Linux/issues/new) with the
+   output of `lsb_release -d` and we'll help you get it running.
+
 2. Open your **Downloads** folder and double-click the file. App Center opens it: click
    **Install** and enter your password.
 
@@ -50,7 +54,7 @@ For Ubuntu **24.04** or **26.04** with the GNOME desktop.
    downloaded it to (keep the `./`):
 
    ```bash
-   cd ~/Downloads
+   cd ~/Downloads   # go to the folder where you downloaded the file
    sudo apt install ./clipboard-linux_*_ubuntu24.04_amd64.deb
    ```
 
