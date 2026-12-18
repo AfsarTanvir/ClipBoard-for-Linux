@@ -31,19 +31,23 @@ network code and sends nothing anywhere.
 
 For Ubuntu **24.04** or **26.04** with the GNOME desktop.
 
-1. Download the `.deb` for your Ubuntu version from the
-   [**latest release**](https://github.com/AfsarTanvir/ClipBoard-for-Linux/releases/latest).
-   Not sure which version you have? Run `lsb_release -r`.
+1. Open the [**latest release**](https://github.com/AfsarTanvir/ClipBoard-for-Linux/releases/latest)
+   and download the `.deb` for your Ubuntu version: click its name in the release notes, or under
+   **Assets** at the bottom of the page. Not sure which version you have? Run `lsb_release -r`.
 
    | Your Ubuntu | File |
    |---|---|
    | 24.04 | `clipboard-linux_<version>_ubuntu24.04_amd64.deb` |
    | 26.04 | `clipboard-linux_<version>_ubuntu26.04_amd64.deb` |
 
-2. Double-click the downloaded file. App Center opens: click **Install** and enter your
-   password.
+2. Open your **Downloads** folder and double-click the file. App Center opens it: click
+   **Install** and enter your password.
 
-   Or in a terminal, from the folder you downloaded it to (keep the `./`):
+   Searching App Center won't find clipboard-linux. It isn't in the Ubuntu store, so it has to
+   be opened from the downloaded file.
+
+   If App Center doesn't open the file, install it from a terminal instead, from the folder you
+   downloaded it to (keep the `./`):
 
    ```bash
    cd ~/Downloads
