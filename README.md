@@ -31,22 +31,30 @@ network code and sends nothing anywhere.
 
 For Ubuntu **24.04** or **26.04** with the GNOME desktop.
 
-1. Download the `.deb` for your Ubuntu version from the
-   [**latest release**](https://github.com/AfsarTanvir/ClipBoard-for-Linux/releases/latest).
-   Not sure which version you have? Run `lsb_release -r`.
+1. Open the [**latest release**](https://github.com/AfsarTanvir/ClipBoard-for-Linux/releases/latest)
+   and download the `.deb` for your Ubuntu version: click its name in the release notes, or under
+   **Assets** at the bottom of the page. Not sure which version you have? Run `lsb_release -r`.
 
    | Your Ubuntu | File |
    |---|---|
    | 24.04 | `clipboard-linux_<version>_ubuntu24.04_amd64.deb` |
    | 26.04 | `clipboard-linux_<version>_ubuntu26.04_amd64.deb` |
 
-2. Double-click the downloaded file. App Center opens: click **Install** and enter your
-   password.
+   On another Ubuntu version? These packages are made and tested only for 24.04 and 26.04.
+   [Open an issue](https://github.com/AfsarTanvir/ClipBoard-for-Linux/issues/new) with the
+   output of `lsb_release -d` and we'll help you get it running.
 
-   Or in a terminal, from the folder you downloaded it to (keep the `./`):
+2. Open your **Downloads** folder and double-click the file. App Center opens it: click
+   **Install** and enter your password.
+
+   Searching App Center won't find clipboard-linux. It isn't in the Ubuntu store, so it has to
+   be opened from the downloaded file.
+
+   If App Center doesn't open the file, install it from a terminal instead, from the folder you
+   downloaded it to (keep the `./`):
 
    ```bash
-   cd ~/Downloads
+   cd ~/Downloads   # go to the folder where you downloaded the file
    sudo apt install ./clipboard-linux_*_ubuntu24.04_amd64.deb
    ```
 
