@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(clipboard-linux
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Clipboard history manager for Linux, inspired by Windows Win+V"
     LANGUAGES CXX)
 
@@ -92,8 +92,9 @@ set(CPACK_PACKAGE_VENDOR "AfsarTanvir")
 set(CPACK_PACKAGE_CONTACT "AfsarTanvir <afsartanvir805@gmail.com>")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Clipboard history for GNOME (Super+V, like Windows)")
 set(CPACK_PACKAGE_DESCRIPTION
-    "Keeps your clipboard history across reboots. Super+V opens the list, Enter or a click
-pastes, Ctrl+Alt+1..9 paste items directly. Items can be pinned, removed or cleared.")
+    "Keeps your clipboard history, text and images, across reboots. Super+V opens the list,
+Enter or a click pastes, Ctrl+Alt+1..9 paste items directly. Items can be filtered,
+pinned, removed or cleared.")
 set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/AfsarTanvir/ClipBoard-for-Linux")
 set(CPACK_DEBIAN_PACKAGE_SECTION utils)
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
