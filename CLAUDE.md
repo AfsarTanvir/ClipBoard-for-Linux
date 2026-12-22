@@ -69,7 +69,7 @@ the lint, on both the app and the test target. Keep new code warning-free.
 CMakeLists.txt            app target, test target, install rule
 include/                  all headers (one class per file)
 src/                      matching .cpp files + main.cpp
-tests/                    QtTest unit tests (HistoryStore only)
+tests/                    QtTest unit tests (HistoryStore, and where PopupWindow opens and is dragged)
 packaging/                udev rule, autostart .desktop, GNOME shortcut installer (Python,
                           installed as clipboard-linux-shortcuts), stop-daemon.sh (quit a
                           running daemon and wait, used by both scripts)
@@ -241,8 +241,15 @@ empty-state label is filtered too, or keys would do nothing while a filter is em
 - `activateRow` hides the popup **before** emitting `pasteRequested`, so focus returns to the
   target app before the paste keys are sent.
 - It hides itself when it loses activation (click elsewhere), like Windows.
-- `showPopup` centres on the primary screen (under XWayland the cursor position is stale), then
-  focuses via `X11Activation::activate`, retrying once after 150 ms.
+- Dragging any space that isn't a control (title, hint, empty-state text, margins, below the
+  last card) moves the window. The app moves it itself with `move()`, so it sees the button
+  release and can save the place; a press on a card, chip or button never starts a drag.
+- The place is kept in `~/.local/state/clipboard-linux/popup.ini` (`popup/x`, `popup/y`), not
+  in the settings file, which the app never writes. Double-clicking the space around the list
+  removes it.
+- `showPopup` opens at that place, moved fully onto a screen if the monitor is gone or smaller
+  (the saved value is kept). Without one it centres on the primary screen (under XWayland the
+  cursor position is stale). Then it focuses via `X11Activation::activate`, retrying once after 150 ms.
 - `m_lastRow` keeps the selection across model resets after a pin or delete.
 
 **`ItemDelegate`** ([src/ItemDelegate.cpp](src/ItemDelegate.cpp))
@@ -412,7 +419,10 @@ of focusing it.
 
 ## Testing
 
-- Unit tests cover only `HistoryStore`
+- [tests/test_popup_window.cpp](tests/test_popup_window.cpp) covers where the popup opens, and
+  dragging it. It runs on Qt's offscreen platform (CTest sets `QT_QPA_PLATFORM=offscreen`; set
+  it yourself when running the test directly) and never pastes.
+- The other unit tests cover `HistoryStore`
   ([tests/test_history_store.cpp](tests/test_history_store.cpp), `QTEST_GUILESS_MAIN`, a fresh
   SQLite file per test in a `QTemporaryDir`). Existing cases: `addsNewestFirst`,
   `ignoresBlankText`, `duplicateMovesToTop`, `capsUnpinnedButKeepsPinned`,
@@ -427,7 +437,7 @@ of focusing it.
 - Tests that depend on ordering sleep a few ms (`QThread::msleep(2)`) between adds, because
   order comes from millisecond timestamps.
 - Any change to `HistoryStore` behaviour needs a test here.
-- The watcher, popup, D-Bus and paste paths have no automated tests; they need a real GNOME
+- The watcher, D-Bus and paste paths and the rest of the popup have no automated tests; they need a real GNOME
   Wayland session to check by hand (copy text and a screenshot, Super+V, pick an item, see it
   pasted; ← → through the filters). Whether GNOME mirrors image copies between Wayland apps
   and XWayland is part of that check. Say so

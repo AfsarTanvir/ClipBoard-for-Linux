@@ -63,6 +63,27 @@ if(BUILD_TESTING)
     target_link_libraries(test_history_store PRIVATE Qt6::Gui Qt6::Sql Qt6::Test)
     target_compile_options(test_history_store PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME test_history_store COMMAND test_history_store)
+
+    add_executable(test_popup_window
+        tests/test_popup_window.cpp
+        include/HistoryFilterModel.h
+        include/HistoryModel.h
+        include/HistoryStore.h
+        include/ItemDelegate.h
+        include/PopupWindow.h
+        src/HistoryFilterModel.cpp
+        src/HistoryModel.cpp
+        src/HistoryStore.cpp
+        src/ItemDelegate.cpp
+        src/PopupWindow.cpp
+        src/X11Activation.cpp
+    )
+    target_include_directories(test_popup_window PRIVATE include)
+    target_link_libraries(test_popup_window PRIVATE Qt6::Widgets Qt6::Sql Qt6::Test PkgConfig::XCB)
+    target_compile_options(test_popup_window PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME test_popup_window COMMAND test_popup_window)
+    # No display needed, and never a window on the developer's own desktop.
+    set_tests_properties(test_popup_window PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 include(GNUInstallDirs)

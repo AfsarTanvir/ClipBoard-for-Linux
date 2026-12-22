@@ -19,6 +19,7 @@ network code and sends nothing anywhere.
 - **Super + V** opens the history popup
 - Filter the popup to **All**, **Text**, **Images** or **Pinned**
 - Navigate with the mouse wheel or arrow keys; paste with **Enter** or a click
+- Drag the popup anywhere; it reopens where you left it
 - **1–9** in the popup pastes that item immediately
 - **Ctrl + Alt + 1 … 9** pastes item 1–9 without opening the popup
 - Pin items so they are never removed
@@ -125,6 +126,8 @@ not used for it: `maxItems` then keeps all history and `auto` turns pasting off.
 | Remove one item | Delete | ✕ button |
 | Clear the unpinned items shown | Ctrl + Delete | "Clear all" / "Clear text" / "Clear images" |
 | Paste item N directly | Ctrl + Alt + N | – |
+| Move the popup | – | Drag the top or any empty space |
+| Put the popup back in the centre | – | Double-click the top |
 
 The popup always opens on **All**, so the numbers on the cards are the ones Ctrl + Alt + N
 pastes. In another filter, 1–9 paste the items as numbered there, and clearing removes only

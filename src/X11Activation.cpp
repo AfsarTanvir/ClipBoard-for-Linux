@@ -16,6 +16,8 @@ void activate(QWidget *window)
     if (!x11 || !window)
         return;
     xcb_connection_t *connection = x11->connection();
+    if (!connection) // Qt's offscreen platform, used by the tests
+        return;
 
     static const xcb_atom_t activeWindowAtom = [connection] {
         constexpr char name[] = "_NET_ACTIVE_WINDOW";

@@ -5,6 +5,7 @@
 #include "Theme.h"
 #include "X11Activation.h"
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -15,6 +16,7 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QScreen>
+#include <QSettings>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -28,6 +30,9 @@ constexpr int PopupHeight = 520;
 constexpr int CornerRadius = 10;
 // Second focus request if the window manager had not mapped the popup yet.
 constexpr int FocusRetryMs = 150;
+
+constexpr QLatin1String PositionXKey("popup/x");
+constexpr QLatin1String PositionYKey("popup/y");
 
 using Filter = HistoryFilterModel::Filter;
 
@@ -88,11 +93,13 @@ QString popupStyleSheet()
 
 } // namespace
 
-PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
+PopupWindow::PopupWindow(HistoryModel *model, const QString &positionFile, QWidget *parent)
     : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
     , m_model(model)
     , m_filterModel(new HistoryFilterModel(this))
+    , m_positionFile(positionFile)
 {
+    loadPosition();
     setAttribute(Qt::WA_TranslucentBackground);
     setWindowTitle(QStringLiteral("Clipboard"));
     setFixedSize(PopupWidth, PopupHeight);
@@ -210,12 +217,7 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
 
 void PopupWindow::showPopup()
 {
-    // Centre on the primary screen. Under XWayland the cursor position is
-    // stale while the pointer is over Wayland windows, so it is not used.
-    if (QScreen *screen = QGuiApplication::primaryScreen()) {
-        const QRect area = screen->availableGeometry();
-        move(area.center() - rect().center());
-    }
+    moveToPosition();
 
     // Always open on All, so the numbers on the cards are the ones
     // Ctrl+Alt+1..9 paste.
@@ -250,9 +252,31 @@ bool PopupWindow::eventFilter(QObject *watched, QEvent *event)
 
     if (watched == m_list->viewport()) {
         switch (event->type()) {
-        case QEvent::MouseButtonRelease:
-            return handleClick(static_cast<QMouseEvent *>(event));
+        case QEvent::MouseButtonPress: {
+            // The space below the last card drags the popup, like the space
+            // around the list.
+            const auto *press = static_cast<QMouseEvent *>(event);
+            if (press->button() == Qt::LeftButton
+                && !m_list->indexAt(press->position().toPoint()).isValid()) {
+                startDrag(press->globalPosition().toPoint());
+                return true;
+            }
+            break;
+        }
+        case QEvent::MouseButtonRelease: {
+            auto *release = static_cast<QMouseEvent *>(event);
+            // A drag that ends over a card must not paste it.
+            if (m_drag && release->button() == Qt::LeftButton) {
+                finishDrag();
+                return true;
+            }
+            return handleClick(release);
+        }
         case QEvent::MouseMove: {
+            if (m_drag) {
+                dragTo(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
+                return true;
+            }
             // Repaint the card under the pointer, so its hovered pin / cross
             // button highlights. (The list repaints a card the pointer
             // enters or leaves itself.)
@@ -345,6 +369,83 @@ bool PopupWindow::handleClick(QMouseEvent *event)
     return true;
 }
 
+void PopupWindow::startDrag(const QPoint &globalPos)
+{
+    m_drag = Drag{globalPos, pos()};
+}
+
+void PopupWindow::dragTo(const QPoint &globalPos)
+{
+    const QPoint distance = globalPos - m_drag->pressPos;
+    // A click with a slightly shaky hand is not a drag.
+    if (!m_drag->moved && distance.manhattanLength() < QApplication::startDragDistance())
+        return;
+    m_drag->moved = true;
+    move(m_drag->windowPos + distance);
+}
+
+void PopupWindow::finishDrag()
+{
+    if (!m_drag)
+        return;
+    const bool moved = m_drag->moved;
+    m_drag.reset();
+    if (moved) {
+        m_position = pos();
+        savePosition();
+    }
+}
+
+void PopupWindow::loadPosition()
+{
+    const QSettings file(m_positionFile, QSettings::IniFormat);
+    bool xOk = false;
+    bool yOk = false;
+    const QPoint position(file.value(PositionXKey).toInt(&xOk), file.value(PositionYKey).toInt(&yOk));
+    if (xOk && yOk)
+        m_position = position;
+}
+
+void PopupWindow::savePosition()
+{
+    QSettings file(m_positionFile, QSettings::IniFormat);
+    if (m_position) {
+        file.setValue(PositionXKey, m_position->x());
+        file.setValue(PositionYKey, m_position->y());
+    } else {
+        file.remove(PositionXKey);
+        file.remove(PositionYKey);
+    }
+    file.sync();
+    if (file.status() != QSettings::NoError)
+        qWarning("PopupWindow: could not save the popup position in %s", qPrintable(m_positionFile));
+}
+
+void PopupWindow::moveToPosition()
+{
+    // Without a position, centre on the primary screen. Under XWayland the
+    // cursor position is stale while the pointer is over Wayland windows, so
+    // it is not used.
+    QScreen *screen = nullptr;
+    if (m_position)
+        screen = QGuiApplication::screenAt(QRect(*m_position, size()).center());
+    if (!screen)
+        screen = QGuiApplication::primaryScreen();
+    if (!screen)
+        return;
+
+    const QRect area = screen->availableGeometry();
+    if (!m_position) {
+        move(area.center() - rect().center());
+        return;
+    }
+    // The monitor may be gone or smaller now: keep the popup fully visible.
+    // m_position stays as it is, so it is right again when the monitor is back.
+    // (Top left wins on a screen smaller than the popup.)
+    move(qMax(area.left(), qMin(m_position->x(), area.right() + 1 - width())),
+         qMax(area.top(), qMin(m_position->y(), area.bottom() + 1 - height())));
+}
+
 void PopupWindow::activateRow(int row)
 {
     const qint64 id = idAt(row);
@@ -429,6 +530,42 @@ void PopupWindow::changeEvent(QEvent *event)
     if (event->type() == QEvent::ActivationChange && !isActiveWindow())
         hide();
     QWidget::changeEvent(event);
+}
+
+void PopupWindow::hideEvent(QHideEvent *event)
+{
+    // Closed in the middle of a drag (Esc): no release event will come.
+    finishDrag();
+    QWidget::hideEvent(event);
+}
+
+// Mouse events only get here from places that don't use them: the title, the
+// hint, the empty-state text and the space between widgets.
+void PopupWindow::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton)
+        startDrag(event->globalPosition().toPoint());
+}
+
+void PopupWindow::mouseMoveEvent(QMouseEvent *event)
+{
+    if (m_drag)
+        dragTo(event->globalPosition().toPoint());
+}
+
+void PopupWindow::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton)
+        finishDrag();
+}
+
+void PopupWindow::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton)
+        return;
+    m_position.reset();
+    savePosition();
+    moveToPosition();
 }
 
 void PopupWindow::paintEvent(QPaintEvent *)

@@ -22,6 +22,17 @@ namespace {
 
 constexpr int DefaultMaxItems = 100;
 
+// ~/.local/state/clipboard-linux: things the app remembers by itself, apart
+// from the settings, which only the user changes.
+QString stateDir()
+{
+    // XDG variables only count when absolute, as the XDG spec requires.
+    QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
+    if (!QDir::isAbsolutePath(stateHome))
+        stateHome = QDir::homePath() + QStringLiteral("/.local/state");
+    return stateHome + QStringLiteral("/clipboard-linux");
+}
+
 // Where a setting is looked up; the first file that has the key decides:
 //   ~/.config/clipboard-linux/clipboard-linux.conf      the documented file
 //   ~/.config/Unknown Organization/clipboard-linux.conf what builds made before
@@ -166,7 +177,7 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     , m_store(dbPath, maxItemsSetting(),
               maxImages < 0 ? std::numeric_limits<int>::max() : maxImages)
     , m_model(&m_store)
-    , m_popup(&m_model)
+    , m_popup(&m_model, stateDir() + QStringLiteral("/popup.ini"))
 {
     m_autoPaste = autoPasteSetting();
     m_paster.setKeys(Paster::keysFromString(
@@ -331,11 +342,7 @@ void Daemon::setUpShortcutsOnce()
     if (!qEnvironmentVariable("XDG_CURRENT_DESKTOP").contains(QLatin1String("GNOME"), Qt::CaseInsensitive))
         return;
 
-    // XDG variables only count when absolute, as the XDG spec requires.
-    QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
-    if (!QDir::isAbsolutePath(stateHome))
-        stateHome = QDir::homePath() + QStringLiteral("/.local/state");
-    if (QFileInfo::exists(stateHome + QStringLiteral("/clipboard-linux/notification-shortcut-changes")))
+    if (QFileInfo::exists(stateDir() + QStringLiteral("/notification-shortcut-changes")))
         return;
 
     // Installed next to the binary (missing in a development build).
