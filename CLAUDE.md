@@ -247,7 +247,7 @@ empty-state label is filtered too, or keys would do nothing while a filter is em
 - The place is kept in `~/.local/state/clipboard-linux/popup.ini` (`popup/x`, `popup/y`), not
   in the settings file, which the app never writes. Double-clicking the space around the list
   removes it.
-- `showPopup` opens at that place, moved fully onto a screen if the monitor is gone or smaller
+- `showPopup` opens at that place, moved fully onto the nearest screen if the monitor is gone or smaller
   (the saved value is kept). Without one it centres on the primary screen (under XWayland the
   cursor position is stale). Then it focuses via `X11Activation::activate`, retrying once after 150 ms.
 - `m_lastRow` keeps the selection across model resets after a pin or delete.
@@ -420,8 +420,8 @@ of focusing it.
 ## Testing
 
 - [tests/test_popup_window.cpp](tests/test_popup_window.cpp) covers where the popup opens, and
-  dragging it. It runs on Qt's offscreen platform (CTest sets `QT_QPA_PLATFORM=offscreen`; set
-  it yourself when running the test directly) and never pastes.
+  dragging it. Its `main` picks Qt's offscreen platform with two screens, so it needs no
+  display, and it never pastes.
 - The other unit tests cover `HistoryStore`
   ([tests/test_history_store.cpp](tests/test_history_store.cpp), `QTEST_GUILESS_MAIN`, a fresh
   SQLite file per test in a `QTemporaryDir`). Existing cases: `addsNewestFirst`,

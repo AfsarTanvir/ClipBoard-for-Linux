@@ -2,6 +2,7 @@
 #include "HistoryStore.h"
 #include "PopupWindow.h"
 
+#include <QApplication>
 #include <QFile>
 #include <QGuiApplication>
 #include <QLabel>
@@ -35,6 +36,7 @@ private slots:
     void closingWhileDraggingKeepsThePlace();
     void doubleClickCentresAgain();
     void offScreenPositionIsPulledBack();
+    void positionPastTheSecondScreenStaysThere();
     void unreadablePositionIsCentred();
 
 private:
@@ -215,13 +217,27 @@ void TestPopupWindow::offScreenPositionIsPulledBack()
 {
     {
         QSettings file(positionFile(), QSettings::IniFormat);
-        file.setValue(QStringLiteral("popup/x"), 9000);
-        file.setValue(QStringLiteral("popup/y"), -9000);
+        file.setValue(QStringLiteral("popup/x"), -9000);
+        file.setValue(QStringLiteral("popup/y"), 9000);
     }
     const auto popup = openPopup();
     QVERIFY(screenArea().contains(popup->geometry()));
-    QCOMPARE(popup->geometry().right(), screenArea().right());
-    QCOMPARE(popup->geometry().top(), screenArea().top());
+    QCOMPARE(popup->geometry().left(), screenArea().left());
+    QCOMPARE(popup->geometry().bottom(), screenArea().bottom());
+}
+
+void TestPopupWindow::positionPastTheSecondScreenStaysThere()
+{
+    QCOMPARE(QGuiApplication::screens().size(), 2);
+    const QRect second = QGuiApplication::screens().at(1)->availableGeometry();
+    {
+        // More than half of the popup is past the outer edge.
+        QSettings file(positionFile(), QSettings::IniFormat);
+        file.setValue(QStringLiteral("popup/x"), second.right() - 100);
+        file.setValue(QStringLiteral("popup/y"), 50);
+    }
+    const auto popup = openPopup();
+    QCOMPARE(popup->pos(), QPoint(second.right() + 1 - popup->width(), 50));
 }
 
 void TestPopupWindow::unreadablePositionIsCentred()
@@ -235,5 +251,24 @@ void TestPopupWindow::unreadablePositionIsCentred()
     QCOMPARE(popup->pos(), centred(*popup));
 }
 
-QTEST_MAIN(TestPopupWindow)
+// Two screens side by side; the platform reads them from a file at startup.
+int main(int argc, char *argv[])
+{
+    QTemporaryDir dir;
+    QFile config(dir.filePath(QStringLiteral("screens.json")));
+    if (!config.open(QIODevice::WriteOnly))
+        return 1;
+    config.write(R"({"screens": [
+        {"name": "one", "x": 0, "y": 0, "width": 800, "height": 800,
+         "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1},
+        {"name": "two", "x": 800, "y": 0, "width": 800, "height": 800,
+         "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}]})");
+    config.close();
+    qputenv("QT_QPA_PLATFORM", "offscreen:configfile=" + QFile::encodeName(config.fileName()));
+
+    QApplication app(argc, argv);
+    TestPopupWindow test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "test_popup_window.moc"

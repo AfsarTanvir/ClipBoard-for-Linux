@@ -82,8 +82,6 @@ if(BUILD_TESTING)
     target_link_libraries(test_popup_window PRIVATE Qt6::Widgets Qt6::Sql Qt6::Test PkgConfig::XCB)
     target_compile_options(test_popup_window PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME test_popup_window COMMAND test_popup_window)
-    # No display needed, and never a window on the developer's own desktop.
-    set_tests_properties(test_popup_window PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 include(GNUInstallDirs)

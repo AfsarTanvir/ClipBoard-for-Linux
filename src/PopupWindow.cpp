@@ -22,6 +22,7 @@
 #include <QVBoxLayout>
 
 #include <iterator>
+#include <limits>
 
 namespace {
 
@@ -89,6 +90,24 @@ QString popupStyleSheet()
         .arg(Theme::Text.name(), Theme::TextDim.name(), Theme::Card.name(),
              Theme::CardSelected.name(), Theme::Border.name(), Theme::OnAccent.name(),
              Theme::Accent.name());
+}
+
+// The screen that contains point, or else the one closest to it.
+QScreen *nearestScreen(const QPoint &point, QScreen *fallback)
+{
+    QScreen *nearest = fallback;
+    qint64 shortest = std::numeric_limits<qint64>::max();
+    for (QScreen *screen : QGuiApplication::screens()) {
+        const QRect area = screen->geometry();
+        const qint64 dx = qMax(0, qMax(area.left() - point.x(), point.x() - area.right()));
+        const qint64 dy = qMax(0, qMax(area.top() - point.y(), point.y() - area.bottom()));
+        const qint64 distance = dx * dx + dy * dy;
+        if (distance < shortest) {
+            shortest = distance;
+            nearest = screen;
+        }
+    }
+    return nearest;
 }
 
 } // namespace
@@ -426,13 +445,11 @@ void PopupWindow::moveToPosition()
     // Without a position, centre on the primary screen. Under XWayland the
     // cursor position is stale while the pointer is over Wayland windows, so
     // it is not used.
-    QScreen *screen = nullptr;
-    if (m_position)
-        screen = QGuiApplication::screenAt(QRect(*m_position, size()).center());
-    if (!screen)
-        screen = QGuiApplication::primaryScreen();
+    QScreen *screen = QGuiApplication::primaryScreen();
     if (!screen)
         return;
+    if (m_position)
+        screen = nearestScreen(QRect(*m_position, size()).center(), screen);
 
     const QRect area = screen->availableGeometry();
     if (!m_position) {
