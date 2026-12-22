@@ -45,5 +45,6 @@ if [[ "${1:-}" == "--purge" ]]; then
     rmdir "$CONFIG_HOME/Unknown Organization" 2>/dev/null
     echo "History and settings deleted."
 else
-    echo "History kept in $DATA_HOME/clipboard-linux (run with --purge to delete it)."
+    echo "History kept in $DATA_HOME/clipboard-linux and the popup's place in"
+    echo "$STATE_HOME/clipboard-linux (run with --purge to delete them)."
 fi

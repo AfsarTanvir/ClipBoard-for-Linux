@@ -82,6 +82,8 @@ sudo apt remove clipboard-linux
 ```
 
 Your history stays in `~/.local/share/clipboard-linux`; delete that folder to remove it too.
+What the app remembers by itself, such as where you put the popup, is in
+`~/.local/state/clipboard-linux`.
 
 ## Build from source
 
@@ -100,7 +102,7 @@ sudo apt install build-essential cmake pkg-config qt6-base-dev libqt6sql6-sqlite
 - adds the GNOME shortcuts, and takes **Super + V** away from GNOME's notification list (it gets
   **Super + M** if no other shortcut is left; GNOME's default already has Super + M)
 
-To remove everything: `./uninstall.sh` (add `--purge` to also delete your history and settings).
+To remove everything: `./uninstall.sh` (add `--purge` to also delete your history, settings and the popup's place).
 Both scripts stop the running app first. If it doesn't quit within about 10 seconds, `install.sh`
 stops and asks you to log out and in (or end it) and run it again, and `--purge` removes
 nothing until the app is gone. Run them from a terminal inside your desktop session (they

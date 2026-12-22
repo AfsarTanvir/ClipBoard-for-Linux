@@ -25,7 +25,7 @@ class QStackedWidget;
 // Mouse:  wheel scrolls, click pastes, the pin / cross buttons pin / remove,
 //         the chips at the top filter the list. Dragging any empty space
 //         moves the popup, which reopens there; double-clicking the space
-//         around the list puts it back in the centre.
+//         above the list puts it back in the centre.
 class PopupWindow : public QWidget
 {
     Q_OBJECT
@@ -59,8 +59,8 @@ private:
 
     bool handleKey(QKeyEvent *event);
     bool handleClick(QMouseEvent *event);
-    void startDrag(const QPoint &globalPos);
-    void dragTo(const QPoint &globalPos);
+    void startDrag(const QMouseEvent *event, bool centreOnRelease = false);
+    void updateDrag(const QMouseEvent *event);
     void finishDrag();
     void loadPosition();
     void savePosition();
@@ -87,6 +87,7 @@ private:
     {
         QPoint pressPos;  // where the button went down, in screen coordinates
         QPoint windowPos; // where the popup was then
+        bool centreOnRelease = false; // unless it moves: a double-click on the top
         bool moved = false;
     };
     std::optional<Drag> m_drag;

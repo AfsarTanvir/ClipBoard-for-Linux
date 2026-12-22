@@ -38,6 +38,11 @@ private slots:
     void offScreenPositionIsPulledBack();
     void positionPastTheSecondScreenStaysThere();
     void unreadablePositionIsCentred();
+    void hugePositionIsCentred();
+    void clickThenDragFromListSpaceDoesNotPaste();
+    void clickThenDragFromTheTitleMoves();
+    void doubleClickBelowTheTopKeepsThePlace();
+    void lostReleaseEndsTheDrag();
 
 private:
     QString positionFile() const { return m_dir->filePath(QStringLiteral("state/popup.ini")); }
@@ -56,6 +61,9 @@ private:
         QTest::mouseRelease(widget, Qt::LeftButton, {}, widget->mapFromGlobal(globalPos));
     }
     static void drag(QWidget *widget, const QPoint &from, const QPoint &distance);
+    // What Qt sends instead of the second press of a double-click.
+    static void secondPress(QWidget *widget, const QPoint &pos);
+    void applyRemovals(PopupWindow *popup);
     static QWidget *title(const PopupWindow &popup)
     {
         return popup.findChild<QLabel *>(QStringLiteral("title"));
@@ -111,6 +119,20 @@ void TestPopupWindow::drag(QWidget *widget, const QPoint &from, const QPoint &di
     dragPointerTo(widget, start + distance / 2);
     dragPointerTo(widget, start + distance);
     release(widget, start + distance);
+}
+
+void TestPopupWindow::secondPress(QWidget *widget, const QPoint &pos)
+{
+    QMouseEvent event(QEvent::MouseButtonDblClick, pos, widget->mapToGlobal(pos), Qt::LeftButton,
+                      Qt::LeftButton, {});
+    QCoreApplication::sendEvent(widget, &event);
+}
+
+// Does what Daemon does when the popup asks to remove items.
+void TestPopupWindow::applyRemovals(PopupWindow *popup)
+{
+    connect(popup, &PopupWindow::removeRequested, m_store.get(), &HistoryStore::remove);
+    connect(m_store.get(), &HistoryStore::changed, m_model.get(), &HistoryModel::reload);
 }
 
 void TestPopupWindow::opensCentred()
@@ -209,6 +231,8 @@ void TestPopupWindow::doubleClickCentresAgain()
     drag(title(*popup), QPoint(5, 5), QPoint(-60, 40));
     QVERIFY(popup->pos() != centred(*popup));
     QTest::mouseDClick(title(*popup), Qt::LeftButton, {}, QPoint(5, 5));
+    // mouseDClick leaves the button down; the popup centres on the release.
+    QTest::mouseRelease(title(*popup), Qt::LeftButton, {}, QPoint(5, 5));
     QCOMPARE(popup->pos(), centred(*popup));
     QCOMPARE(openPopup()->pos(), centred(*popup));
 }
@@ -249,6 +273,81 @@ void TestPopupWindow::unreadablePositionIsCentred()
     }
     const auto popup = openPopup();
     QCOMPARE(popup->pos(), centred(*popup));
+}
+
+void TestPopupWindow::hugePositionIsCentred()
+{
+    {
+        QSettings file(positionFile(), QSettings::IniFormat);
+        file.setValue(QStringLiteral("popup/x"), 2147483647);
+        file.setValue(QStringLiteral("popup/y"), 10);
+    }
+    const auto popup = openPopup();
+    QCOMPARE(popup->pos(), centred(*popup));
+}
+
+void TestPopupWindow::clickThenDragFromListSpaceDoesNotPaste()
+{
+    const auto popup = openPopup();
+    QSignalSpy pasted(popup.get(), &PopupWindow::pasteRequested);
+    const QPoint before = popup->pos();
+    QWidget *area = listArea(*popup);
+    const QPoint blank(20, area->height() - 10);
+    const QPoint start = area->mapToGlobal(blank);
+    QTest::mouseClick(area, Qt::LeftButton, {}, blank);
+    secondPress(area, blank);
+    dragPointerTo(area, start + QPoint(30, -50));
+    QCOMPARE(popup->pos(), before + QPoint(30, -50));
+    // Released on the card itself, as when the window can't follow.
+    QTest::mouseRelease(area, Qt::LeftButton, {}, QPoint(20, 20));
+    QCOMPARE(pasted.count(), 0);
+}
+
+void TestPopupWindow::clickThenDragFromTheTitleMoves()
+{
+    const auto popup = openPopup();
+    const QPoint before = popup->pos();
+    QWidget *handle = title(*popup);
+    const QPoint start = handle->mapToGlobal(QPoint(5, 5));
+    QTest::mouseClick(handle, Qt::LeftButton, {}, QPoint(5, 5));
+    secondPress(handle, QPoint(5, 5));
+    dragPointerTo(handle, start + QPoint(30, 30));
+    release(handle, start + QPoint(30, 30));
+    QCOMPARE(popup->pos(), before + QPoint(30, 30));
+    QCOMPARE(openPopup()->pos(), before + QPoint(30, 30));
+}
+
+void TestPopupWindow::doubleClickBelowTheTopKeepsThePlace()
+{
+    // Removing the last item with two quick clicks: the second one lands on
+    // the empty-state text that took the list's place.
+    const auto popup = openPopup();
+    applyRemovals(popup.get());
+    drag(title(*popup), QPoint(5, 5), QPoint(-60, 40));
+    const QPoint placed = popup->pos();
+    QTest::keyClick(popup->findChild<QListView *>(), Qt::Key_Delete);
+    QWidget *empty = popup->findChild<QLabel *>(QStringLiteral("empty"));
+    QVERIFY(empty->isVisible());
+    secondPress(empty, QPoint(200, 20));
+    release(empty, empty->mapToGlobal(QPoint(200, 20)));
+    QCOMPARE(popup->pos(), placed);
+    QCOMPARE(openPopup()->pos(), placed);
+}
+
+void TestPopupWindow::lostReleaseEndsTheDrag()
+{
+    const auto popup = openPopup();
+    const QPoint before = popup->pos();
+    QWidget *area = listArea(*popup);
+    const QPoint blank(20, area->height() - 10);
+    const QPoint start = area->mapToGlobal(blank);
+    press(area, blank);
+    dragPointerTo(area, start + QPoint(20, 20));
+    // Back over the list with no button held.
+    const QPoint hover = start + QPoint(90, 90);
+    QMouseEvent move(QEvent::MouseMove, area->mapFromGlobal(hover), hover, Qt::NoButton, Qt::NoButton, {});
+    QCoreApplication::sendEvent(area, &move);
+    QCOMPARE(popup->pos(), before + QPoint(20, 20));
 }
 
 // Two screens side by side; the platform reads them from a file at startup.

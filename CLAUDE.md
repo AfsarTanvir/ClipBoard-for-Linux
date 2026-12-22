@@ -86,7 +86,9 @@ doc/                      local notes, gitignored, never committed
 Every new `.h`/`.cpp` must be added to `add_executable(clipboard-linux …)` in
 [CMakeLists.txt](CMakeLists.txt) by hand (no globbing). The test target compiles
 `src/HistoryStore.cpp` directly and links only `Qt6::Gui` (QImage), `Qt6::Sql` and `Qt6::Test`,
-so if `HistoryStore` gains new dependencies, update `test_history_store` too. Configure a
+so if `HistoryStore` gains new dependencies, update `test_history_store` too. `test_popup_window`
+lists the sources of `PopupWindow`, the models, `ItemDelegate` and `X11Activation`: a new file or
+library they use must be added there as well. Configure a
 separate folder for development (`-B build-dev`, gitignored like `build/`): `install.sh`
 reconfigures `build/` with `BUILD_TESTING=OFF`.
 
@@ -245,8 +247,9 @@ empty-state label is filtered too, or keys would do nothing while a filter is em
   last card) moves the window. The app moves it itself with `move()`, so it sees the button
   release and can save the place; a press on a card, chip or button never starts a drag.
 - The place is kept in `~/.local/state/clipboard-linux/popup.ini` (`popup/x`, `popup/y`), not
-  in the settings file, which the app never writes. Double-clicking the space around the list
-  removes it.
+  in the settings file, which the app never writes. Double-clicking the space above the list
+  removes it, on release and only if the pointer did not move (Qt sends a double-click instead
+  of the second press, so it can also be the start of a drag).
 - `showPopup` opens at that place, moved fully onto the nearest screen if the monitor is gone or smaller
   (the saved value is kept). Without one it centres on the primary screen (under XWayland the
   cursor position is stale). Then it focuses via `X11Activation::activate`, retrying once after 150 ms.

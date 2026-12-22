@@ -13,7 +13,8 @@ clipboard-linux was removed. Your GNOME shortcuts are per-user settings and
 were left in place. To give Super+V back to GNOME, run as your normal user
 BEFORE removing next time:  clipboard-linux-shortcuts uninstall
 or delete them in Settings > Keyboard > Custom Shortcuts.
-Your history stays in ~/.local/share/clipboard-linux (delete it if unwanted).
+Your history stays in ~/.local/share/clipboard-linux, and the place of the
+popup in ~/.local/state/clipboard-linux (delete them if unwanted).
 
 MSG
 fi

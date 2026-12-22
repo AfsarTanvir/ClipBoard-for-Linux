@@ -32,8 +32,8 @@ constexpr int CornerRadius = 10;
 // Second focus request if the window manager had not mapped the popup yet.
 constexpr int FocusRetryMs = 150;
 
-constexpr QLatin1String PositionXKey("popup/x");
-constexpr QLatin1String PositionYKey("popup/y");
+// X11 window positions are 16-bit, so no real one is further out.
+constexpr int MaxCoordinate = 32767;
 
 using Filter = HistoryFilterModel::Filter;
 
@@ -271,13 +271,14 @@ bool PopupWindow::eventFilter(QObject *watched, QEvent *event)
 
     if (watched == m_list->viewport()) {
         switch (event->type()) {
-        case QEvent::MouseButtonPress: {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick: { // instead of the second of two quick presses
             // The space below the last card drags the popup, like the space
             // around the list.
             const auto *press = static_cast<QMouseEvent *>(event);
             if (press->button() == Qt::LeftButton
                 && !m_list->indexAt(press->position().toPoint()).isValid()) {
-                startDrag(press->globalPosition().toPoint());
+                startDrag(press);
                 return true;
             }
             break;
@@ -293,7 +294,7 @@ bool PopupWindow::eventFilter(QObject *watched, QEvent *event)
         }
         case QEvent::MouseMove: {
             if (m_drag) {
-                dragTo(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
+                updateDrag(static_cast<QMouseEvent *>(event));
                 return true;
             }
             // Repaint the card under the pointer, so its hovered pin / cross
@@ -388,14 +389,19 @@ bool PopupWindow::handleClick(QMouseEvent *event)
     return true;
 }
 
-void PopupWindow::startDrag(const QPoint &globalPos)
+void PopupWindow::startDrag(const QMouseEvent *event, bool centreOnRelease)
 {
-    m_drag = Drag{globalPos, pos()};
+    m_drag = Drag{event->globalPosition().toPoint(), pos(), centreOnRelease};
 }
 
-void PopupWindow::dragTo(const QPoint &globalPos)
+void PopupWindow::updateDrag(const QMouseEvent *event)
 {
-    const QPoint distance = globalPos - m_drag->pressPos;
+    // The release went elsewhere; don't follow a pointer with no button held.
+    if (!(event->buttons() & Qt::LeftButton)) {
+        finishDrag();
+        return;
+    }
+    const QPoint distance = event->globalPosition().toPoint() - m_drag->pressPos;
     // A click with a slightly shaky hand is not a drag.
     if (!m_drag->moved && distance.manhattanLength() < QApplication::startDragDistance())
         return;
@@ -420,8 +426,10 @@ void PopupWindow::loadPosition()
     const QSettings file(m_positionFile, QSettings::IniFormat);
     bool xOk = false;
     bool yOk = false;
-    const QPoint position(file.value(PositionXKey).toInt(&xOk), file.value(PositionYKey).toInt(&yOk));
-    if (xOk && yOk)
+    const QPoint position(file.value(QStringLiteral("popup/x")).toInt(&xOk),
+                          file.value(QStringLiteral("popup/y")).toInt(&yOk));
+    const auto isSane = [](int value) { return value >= -MaxCoordinate && value <= MaxCoordinate; };
+    if (xOk && yOk && isSane(position.x()) && isSane(position.y()))
         m_position = position;
 }
 
@@ -429,11 +437,11 @@ void PopupWindow::savePosition()
 {
     QSettings file(m_positionFile, QSettings::IniFormat);
     if (m_position) {
-        file.setValue(PositionXKey, m_position->x());
-        file.setValue(PositionYKey, m_position->y());
+        file.setValue(QStringLiteral("popup/x"), m_position->x());
+        file.setValue(QStringLiteral("popup/y"), m_position->y());
     } else {
-        file.remove(PositionXKey);
-        file.remove(PositionYKey);
+        file.remove(QStringLiteral("popup/x"));
+        file.remove(QStringLiteral("popup/y"));
     }
     file.sync();
     if (file.status() != QSettings::NoError)
@@ -561,28 +569,35 @@ void PopupWindow::hideEvent(QHideEvent *event)
 void PopupWindow::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton)
-        startDrag(event->globalPosition().toPoint());
+        startDrag(event);
 }
 
 void PopupWindow::mouseMoveEvent(QMouseEvent *event)
 {
     if (m_drag)
-        dragTo(event->globalPosition().toPoint());
+        updateDrag(event);
 }
 
 void PopupWindow::mouseReleaseEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::LeftButton)
-        finishDrag();
+    if (event->button() != Qt::LeftButton)
+        return;
+    const bool centre = m_drag && m_drag->centreOnRelease && !m_drag->moved;
+    finishDrag();
+    if (centre) {
+        m_position.reset();
+        savePosition();
+        moveToPosition();
+    }
 }
 
 void PopupWindow::mouseDoubleClickEvent(QMouseEvent *event)
 {
-    if (event->button() != Qt::LeftButton)
-        return;
-    m_position.reset();
-    savePosition();
-    moveToPosition();
+    // Sent instead of the second of two quick presses, which may also start a
+    // drag. Only the top centres the popup: below it, two quick clicks that
+    // remove the last item end on the empty-state text.
+    if (event->button() == Qt::LeftButton)
+        startDrag(event, event->position().y() < m_stack->y());
 }
 
 void PopupWindow::paintEvent(QPaintEvent *)
