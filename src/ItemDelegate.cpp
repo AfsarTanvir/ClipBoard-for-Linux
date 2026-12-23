@@ -121,20 +121,25 @@ QString timeAgo(qint64 createdAt)
                                                : QStringLiteral("d MMM yyyy"));
 }
 
+QBrush makeCheckerBrush(const Theme::Palette &palette)
+{
+    QImage tile(2 * CheckerSquare, 2 * CheckerSquare, QImage::Format_RGB32);
+    tile.fill(palette.checkerDark);
+    for (int y = 0; y < tile.height(); ++y) {
+        for (int x = 0; x < tile.width(); ++x) {
+            if ((x / CheckerSquare + y / CheckerSquare) % 2 == 0)
+                tile.setPixelColor(x, y, palette.checkerLight);
+        }
+    }
+    return QBrush(tile);
+}
+
+// One tile per palette, so switching the theme never rebuilds it.
 const QBrush &checkerBrush()
 {
-    static const QBrush brush = [] {
-        QImage tile(2 * CheckerSquare, 2 * CheckerSquare, QImage::Format_RGB32);
-        tile.fill(Theme::CheckerDark);
-        for (int y = 0; y < tile.height(); ++y) {
-            for (int x = 0; x < tile.width(); ++x) {
-                if ((x / CheckerSquare + y / CheckerSquare) % 2 == 0)
-                    tile.setPixelColor(x, y, Theme::CheckerLight);
-            }
-        }
-        return QBrush(tile);
-    }();
-    return brush;
+    static const QBrush dark = makeCheckerBrush(Theme::dark());
+    static const QBrush light = makeCheckerBrush(Theme::light());
+    return Theme::isDark() ? dark : light;
 }
 
 void drawThumbnail(QPainter *p, const QRect &target, const QPixmap &pixmap, bool transparent)
@@ -147,7 +152,7 @@ void drawThumbnail(QPainter *p, const QRect &target, const QPixmap &pixmap, bool
     p->setClipPath(shape);
     if (pixmap.isNull()) {
         // Thumbnail missing or unreadable: a plain box of the right shape.
-        p->fillRect(target, Theme::Badge);
+        p->fillRect(target, Theme::colors().badge);
     } else {
         if (transparent)
             p->fillRect(target, checkerBrush());
@@ -155,14 +160,14 @@ void drawThumbnail(QPainter *p, const QRect &target, const QPixmap &pixmap, bool
         p->drawPixmap(target.topLeft(), pixmap);
     }
     p->setClipping(false);
-    p->setPen(QPen(Theme::Border, 1));
+    p->setPen(QPen(Theme::colors().border, 1));
     p->drawPath(shape);
     p->restore();
 }
 
 void drawPin(QPainter *p, const QRect &r, bool pinned, bool hovered)
 {
-    const QColor color = pinned ? Theme::Accent : (hovered ? Theme::Text : Theme::TextDim);
+    const QColor color = pinned ? Theme::colors().accent : (hovered ? Theme::colors().text : Theme::colors().textDim);
     p->save();
     p->setRenderHint(QPainter::Antialiasing);
     p->setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap));
@@ -184,7 +189,7 @@ void drawCross(QPainter *p, const QRect &r, bool hovered)
 {
     p->save();
     p->setRenderHint(QPainter::Antialiasing);
-    p->setPen(QPen(hovered ? Theme::Danger : Theme::TextDim, 1.6, Qt::SolidLine, Qt::RoundCap));
+    p->setPen(QPen(hovered ? Theme::colors().danger : Theme::colors().textDim, 1.6, Qt::SolidLine, Qt::RoundCap));
     const QPointF c = QRectF(r).center();
     p->drawLine(c + QPointF(-4.5, -4.5), c + QPointF(4.5, 4.5));
     p->drawLine(c + QPointF(-4.5, 4.5), c + QPointF(4.5, -4.5));
@@ -354,10 +359,10 @@ void ItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
     // Card background, with an accent outline for the keyboard selection.
     QPainterPath cardPath;
     cardPath.addRoundedRect(QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5), CardRadius, CardRadius);
-    painter->fillPath(cardPath, selected ? Theme::CardSelected
-                                         : (hovered ? Theme::CardHover : Theme::Card));
+    painter->fillPath(cardPath, selected ? Theme::colors().cardSelected
+                                         : (hovered ? Theme::colors().cardHover : Theme::colors().card));
     if (selected) {
-        painter->setPen(QPen(Theme::Accent, 1));
+        painter->setPen(QPen(Theme::colors().accent, 1));
         painter->drawPath(cardPath);
     }
 
@@ -366,11 +371,11 @@ void ItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
         const QRect badge(card.left() + CardPadding, card.top() + CardPadding, BadgeSize, BadgeSize);
         QPainterPath badgePath;
         badgePath.addRoundedRect(QRectF(badge), 4, 4);
-        painter->fillPath(badgePath, Theme::Badge);
+        painter->fillPath(badgePath, Theme::colors().badge);
         QFont badgeFont = scaledFont(option.font, SmallFontScale);
         badgeFont.setBold(true);
         painter->setFont(badgeFont);
-        painter->setPen(Theme::TextDim);
+        painter->setPen(Theme::colors().textDim);
         painter->drawText(badge, Qt::AlignCenter, QString::number(index.row() + 1));
     }
 
@@ -404,7 +409,7 @@ void ItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
         const Preview text = preview(index, option.font, itemRect);
         const QFontMetrics fm(option.font);
         painter->setFont(option.font);
-        painter->setPen(Theme::Text);
+        painter->setPen(Theme::colors().text);
         int y = top + fm.ascent();
         for (const QString &line : text.lines) {
             painter->drawText(left, y, line);
@@ -422,7 +427,7 @@ void ItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
     const QFont infoFont = scaledFont(option.font, SmallFontScale);
     const QFontMetrics infoMetrics(infoFont);
     painter->setFont(infoFont);
-    painter->setPen(Theme::TextDim);
+    painter->setPen(Theme::colors().textDim);
     painter->drawText(left, infoTop + infoMetrics.ascent(),
                       infoMetrics.elidedText(info, Qt::ElideRight, area.full));
 

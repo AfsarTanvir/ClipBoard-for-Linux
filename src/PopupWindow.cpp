@@ -81,9 +81,9 @@ QString popupStyleSheet()
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
     )")
-        .arg(Theme::Text.name(), Theme::TextDim.name(), Theme::Card.name(),
-             Theme::CardSelected.name(), Theme::Border.name(), Theme::OnAccent.name(),
-             Theme::Accent.name());
+        .arg(Theme::colors().text.name(), Theme::colors().textDim.name(), Theme::colors().card.name(),
+             Theme::colors().cardSelected.name(), Theme::colors().border.name(), Theme::colors().onAccent.name(),
+             Theme::colors().accent.name());
 }
 
 } // namespace
@@ -206,6 +206,14 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
         updateEmptyState();
     });
     updateEmptyState();
+}
+
+void PopupWindow::applyTheme()
+{
+    // The style sheet holds colour values, not references: build it again.
+    setStyleSheet(popupStyleSheet());
+    update();
+    m_list->viewport()->update();
 }
 
 void PopupWindow::showPopup()
@@ -437,7 +445,7 @@ void PopupWindow::paintEvent(QPaintEvent *)
     painter.setRenderHint(QPainter::Antialiasing);
     QPainterPath path;
     path.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), CornerRadius, CornerRadius);
-    painter.fillPath(path, Theme::Window);
-    painter.setPen(Theme::Border);
+    painter.fillPath(path, Theme::colors().window);
+    painter.setPen(Theme::colors().border);
     painter.drawPath(path);
 }

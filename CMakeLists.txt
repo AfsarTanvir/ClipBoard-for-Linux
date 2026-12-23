@@ -36,6 +36,7 @@ add_executable(clipboard-linux
     src/ItemDelegate.cpp
     src/Paster.cpp
     src/PopupWindow.cpp
+    src/Theme.cpp
     src/X11Activation.cpp
     src/main.cpp
 )
@@ -63,6 +64,16 @@ if(BUILD_TESTING)
     target_link_libraries(test_history_store PRIVATE Qt6::Gui Qt6::Sql Qt6::Test)
     target_compile_options(test_history_store PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME test_history_store COMMAND test_history_store)
+
+    add_executable(test_theme
+        tests/test_theme.cpp
+        include/Theme.h
+        src/Theme.cpp
+    )
+    target_include_directories(test_theme PRIVATE include)
+    target_link_libraries(test_theme PRIVATE Qt6::Gui Qt6::Test)
+    target_compile_options(test_theme PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME test_theme COMMAND test_theme)
 endif()
 
 include(GNUInstallDirs)

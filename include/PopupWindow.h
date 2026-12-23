@@ -29,6 +29,8 @@ public:
 
     void showPopup();
     void toggle();
+    // Repaints with Theme::colors() after the palette changed.
+    void applyTheme();
 
 signals:
     void pasteRequested(qint64 id);
