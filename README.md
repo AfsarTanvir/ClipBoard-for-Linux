@@ -154,6 +154,10 @@ maxImages=25         ; unpinned images to keep, also counted in maxItems
 auto=true            ; false = only copy, you press Ctrl+V yourself
                      ; (true/false, yes/no, on/off, 1/0; anything else means off)
 keys=ctrl+v          ; ctrl+v | ctrl+shift+v (terminals) | shift+insert
+
+[appearance]
+theme=dark           ; dark | light | system (follows Settings > Appearance, also
+                     ; when you switch it later; anything else means dark)
 ```
 
 Images are stored as PNG in the history database: a screenshot usually takes 0.1–5 MB, so 25

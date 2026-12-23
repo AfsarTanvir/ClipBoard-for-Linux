@@ -1,3 +1,4 @@
+#include "SystemColorScheme.h"
 #include "Theme.h"
 
 #include <QTest>
@@ -68,6 +69,13 @@ private slots:
             QVERIFY2(contrast(p.textDim, background) >= MinTextContrast, qPrintable(background.name()));
         }
         QVERIFY(contrast(p.onAccent, p.accent) >= MinTextContrast);
+    }
+
+    void portalValues()
+    {
+        QVERIFY(SystemColorScheme::isDarkValue(1));
+        QVERIFY(!SystemColorScheme::isDarkValue(2));
+        QVERIFY(!SystemColorScheme::isDarkValue(0)); // GNOME's "default" is light
     }
 };
 

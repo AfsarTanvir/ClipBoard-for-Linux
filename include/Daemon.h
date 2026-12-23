@@ -5,6 +5,7 @@
 #include "HistoryStore.h"
 #include "Paster.h"
 #include "PopupWindow.h"
+#include "SystemColorScheme.h"
 
 #include <QObject>
 
@@ -53,11 +54,13 @@ private:
     void togglePin(qint64 id);
     std::optional<ClipItem> findItem(qint64 id) const;
     void setUpShortcutsOnce();
+    void applyThemeSetting();
 
     HistoryStore m_store;
     ClipboardWatcher m_watcher;
     HistoryModel m_model;
     PopupWindow m_popup;
+    SystemColorScheme m_colorScheme;
     Paster m_paster;
     bool m_autoPaste = true;
 };

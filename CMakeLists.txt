@@ -26,6 +26,7 @@ add_executable(clipboard-linux
     include/ItemDelegate.h
     include/Paster.h
     include/PopupWindow.h
+    include/SystemColorScheme.h
     include/Theme.h
     include/X11Activation.h
     src/ClipboardWatcher.cpp
@@ -36,6 +37,7 @@ add_executable(clipboard-linux
     src/ItemDelegate.cpp
     src/Paster.cpp
     src/PopupWindow.cpp
+    src/SystemColorScheme.cpp
     src/Theme.cpp
     src/X11Activation.cpp
     src/main.cpp
@@ -67,11 +69,13 @@ if(BUILD_TESTING)
 
     add_executable(test_theme
         tests/test_theme.cpp
+        include/SystemColorScheme.h
         include/Theme.h
+        src/SystemColorScheme.cpp
         src/Theme.cpp
     )
     target_include_directories(test_theme PRIVATE include)
-    target_link_libraries(test_theme PRIVATE Qt6::Gui Qt6::Test)
+    target_link_libraries(test_theme PRIVATE Qt6::Gui Qt6::DBus Qt6::Test)
     target_compile_options(test_theme PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME test_theme COMMAND test_theme)
 endif()
