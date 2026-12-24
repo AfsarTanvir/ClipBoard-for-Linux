@@ -65,6 +65,11 @@ void setDark(bool dark)
     g_dark = dark;
 }
 
+int clampOpacity(int percent)
+{
+    return qBound(MinOpacity, percent, MaxOpacity);
+}
+
 std::optional<Mode> modeFromString(const QString &text)
 {
     const QString word = text.trimmed().toLower();

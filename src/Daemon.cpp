@@ -168,6 +168,21 @@ Theme::Mode themeSetting()
     return Theme::Mode::Dark;
 }
 
+// Whole percent; out of range is moved into it, not refused.
+int opacitySetting()
+{
+    const Lookup result = lookup(QStringLiteral("appearance/opacity"), [](const QVariant &value) {
+        bool ok = false;
+        value.toString().trimmed().toInt(&ok);
+        return ok;
+    });
+    if (result.found)
+        return Theme::clampOpacity(result.value.toString().trimmed().toInt());
+    if (result.rejected)
+        qWarning("Daemon: the popup stays opaque until appearance/opacity is fixed");
+    return Theme::MaxOpacity;
+}
+
 } // namespace
 
 Daemon::Daemon(const QString &dbPath, QObject *parent)
@@ -184,6 +199,7 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
 {
     m_autoPaste = autoPasteSetting();
     applyThemeSetting();
+    m_popup.setOpacity(opacitySetting());
     m_paster.setKeys(Paster::keysFromString(
         setting(QStringLiteral("paste/keys"), QStringLiteral("ctrl+v")).toString()));
 

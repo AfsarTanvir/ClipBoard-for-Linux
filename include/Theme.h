@@ -40,6 +40,15 @@ const Palette &colors();
 bool isDark();
 void setDark(bool dark);
 
+// Opacity of the popup's background in percent (setting
+// appearance/opacity). GNOME doesn't blur behind X11 windows, so text drawn
+// on the background (hint line, chips, empty-state text) sits on whatever is
+// behind: at 90% it still has a contrast of 4.5 over black or white in both
+// palettes (test_theme checks this). The cards stay opaque.
+constexpr int MinOpacity = 90;
+constexpr int MaxOpacity = 100;
+int clampOpacity(int percent);
+
 // "dark", "light" or "system" (any case, surrounding spaces ignored);
 // nothing for any other text.
 std::optional<Mode> modeFromString(const QString &text);
