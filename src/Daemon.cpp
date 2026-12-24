@@ -1,5 +1,7 @@
 #include "Daemon.h"
 
+#include "Theme.h"
+
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDBusConnection>
@@ -154,6 +156,18 @@ bool autoPasteSetting()
     return true;
 }
 
+Theme::Mode themeSetting()
+{
+    const Lookup result = lookup(QStringLiteral("appearance/theme"), [](const QVariant &value) {
+        return Theme::modeFromString(value.toString()).has_value();
+    });
+    if (result.found)
+        return *Theme::modeFromString(result.value.toString());
+    if (result.rejected)
+        qWarning("Daemon: using the dark theme until appearance/theme is fixed");
+    return Theme::Mode::Dark;
+}
+
 } // namespace
 
 Daemon::Daemon(const QString &dbPath, QObject *parent)
@@ -169,6 +183,7 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     , m_popup(&m_model)
 {
     m_autoPaste = autoPasteSetting();
+    applyThemeSetting();
     m_paster.setKeys(Paster::keysFromString(
         setting(QStringLiteral("paste/keys"), QStringLiteral("ctrl+v")).toString()));
 
@@ -346,4 +361,22 @@ void Daemon::setUpShortcutsOnce()
 
     if (!QProcess::startDetached(script, {QStringLiteral("install")}))
         qWarning("Daemon: could not run %s to add the GNOME shortcuts", qPrintable(script));
+}
+
+void Daemon::applyThemeSetting()
+{
+    const Theme::Mode mode = themeSetting();
+    if (mode == Theme::Mode::System) {
+        // Dark (the look the app always had) until the portal answers, or
+        // for good if there is no portal.
+        Theme::setDark(true);
+        connect(&m_colorScheme, &SystemColorScheme::changed, this, [this](bool dark) {
+            Theme::setDark(dark);
+            m_popup.applyTheme();
+        });
+        m_colorScheme.start();
+    } else {
+        Theme::setDark(mode == Theme::Mode::Dark);
+    }
+    m_popup.applyTheme();
 }

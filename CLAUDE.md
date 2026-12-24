@@ -262,9 +262,23 @@ click handling share one geometry. Wrapped text (500 items) and thumbnails smoot
 once to the shown size and device pixel ratio (16 MiB) are cached per item id; the popup
 clears both on every history change.
 
-**`Theme`** ([include/Theme.h](include/Theme.h))
-Header-only dark palette (Windows 11 clipboard look), including `OnAccent` (text on the
-selected chip) and the checkerboard colours. Use these colours instead of literals.
+**`Theme`** ([include/Theme.h](include/Theme.h), [src/Theme.cpp](src/Theme.cpp))
+Two palettes, `dark()` (Windows 11 clipboard look) and `light()`, including `onAccent` (text on
+the selected chip) and the checkerboard colours. `colors()` is the one in use, switched with
+`setDark()`. Painting code calls `Theme::colors()` every time it paints, so never cache a colour;
+the popup's style sheet holds colour values, so `PopupWindow::applyTheme()` rebuilds it. Use
+these colours instead of literals; `test_theme` checks that text on every background has a
+contrast of at least 4.5.
+
+**`SystemColorScheme`** ([src/SystemColorScheme.cpp](src/SystemColorScheme.cpp))
+Reads `org.freedesktop.appearance color-scheme` from the XDG desktop portal and emits
+`changed(dark)`. `start()` subscribes to `SettingChanged` first, then asks asynchronously
+(`ReadOne`; `Read` only if the portal lacks `ReadOne`): at login D-Bus may still be starting the
+portal, and a blocking call would hold up the app. An answer arriving after a change signal is
+ignored. Used for
+`appearance/theme=system`. Not `QStyleHints::colorScheme()`: Qt 6.4 lacks it, and under xcb it
+depends on the platform theme. Portal value 1 = dark; 0 (GNOME's default) and 2 = light. With no
+portal the app stays dark.
 
 **`Paster`** ([src/Paster.cpp](src/Paster.cpp))
 Creates a virtual keyboard on `/dev/uinput` once at startup (the compositor needs time to notice
@@ -375,6 +389,7 @@ running, so the scripts can race it.
 | `history/maxImages` | `25` | unpinned images to keep (they also count toward `maxItems`); `0` = images are not read or saved. A value that isn't a number is reported, no images are saved and none are pruned (a typo must not start keeping screenshots someone turned off) |
 | `paste/auto` | `true` | `false` = only put the item on the clipboard. Accepts true/false, 1/0, yes/no, on/off; anything else counts as off |
 | `paste/keys` | `ctrl+v` | `ctrl+v`, `ctrl+shift+v` (terminals) or `shift+insert`; anything else falls back to `ctrl+v` |
+| `appearance/theme` | `dark` | `dark`, `light` or `system` (follows GNOME's Appearance setting while running); anything else is reported and means dark |
 
 A new setting should be read in the `Daemon` constructor and documented in the README's
 Settings section.
@@ -412,8 +427,10 @@ of focusing it.
 
 ## Testing
 
-- Unit tests cover only `HistoryStore`
-  ([tests/test_history_store.cpp](tests/test_history_store.cpp), `QTEST_GUILESS_MAIN`, a fresh
+- Unit tests cover `HistoryStore` and the theme palettes
+  ([tests/test_theme.cpp](tests/test_theme.cpp): mode parsing, switching, text contrast,
+  portal values). The store tests are in
+  [tests/test_history_store.cpp](tests/test_history_store.cpp) (`QTEST_GUILESS_MAIN`, a fresh
   SQLite file per test in a `QTemporaryDir`). Existing cases: `addsNewestFirst`,
   `ignoresBlankText`, `duplicateMovesToTop`, `capsUnpinnedButKeepsPinned`,
   `clearUnpinnedKeepsPinned`, `removeDeletesOneItem`, `survivesReopen`, `addsImage`,
