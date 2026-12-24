@@ -109,7 +109,7 @@ QPalette paletteFor(const Theme::Palette &c)
     return p;
 }
 
-// Fusion, with drop-downs as plain lists. Fusion shows them as menus, which
+// Fusion, with sliders that follow a click and drop-downs as plain lists. Fusion shows them as menus, which
 // take their colours from the desktop's menu palette (dark lists in a light
 // window) and cover the screen when they are long.
 class WindowStyle : public QProxyStyle
@@ -125,6 +125,10 @@ public:
     {
         if (hint == SH_ComboBox_Popup)
             return 0;
+        // A click on a slider goes where it was clicked, and can be dragged on
+        // from there. Otherwise it moves a page, which here is the whole range.
+        if (hint == SH_Slider_AbsoluteSetButtons)
+            return Qt::LeftButton;
         return QProxyStyle::styleHint(hint, option, widget, returnData);
     }
 };
@@ -227,6 +231,7 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     m_theme->addItem(QStringLiteral("Follow the system"), QStringLiteral("system"));
     m_opacity = new QSlider(Qt::Horizontal);
     m_opacity->setRange(Theme::MinOpacity, Theme::MaxOpacity);
+    m_opacity->setPageStep(2); // Page Up / Page Down
     m_opacityLabel = new QLabel(percent(Theme::MaxOpacity));
     m_opacityLabel->setMinimumWidth(m_opacityLabel->fontMetrics().horizontalAdvance(percent(100)) + 4);
     auto *opacityRow = new QHBoxLayout;

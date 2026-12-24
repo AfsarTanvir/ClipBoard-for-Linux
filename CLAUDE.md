@@ -304,7 +304,8 @@ delete history by accident, because lowering a limit prunes the store for good:
 
 Colours come from `paletteFor(Theme::colors())`; `applyTheme()` sweeps the new ones in with
 `ThemeWipe` when the window is visible. `WindowStyle` (Fusion) is set on every child, because the
-desktop's style ignores parts of the palette. It also turns off `SH_ComboBox_Popup`: Fusion's
+desktop's style ignores parts of the palette. It makes sliders go where they are clicked (a page
+step is the whole 90–100 range) and turns off `SH_ComboBox_Popup`: Fusion's
 menu-like drop-downs take their colours from the desktop's `QMenu` palette (dark lists in a light
 window) and ignore `maxVisibleItems`. The font list leaves out per-script, emoji and symbol fonts and
 names a font from several foundries once; a font in the file that isn't listed is added.

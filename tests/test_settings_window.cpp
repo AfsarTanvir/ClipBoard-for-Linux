@@ -8,6 +8,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QSlider>
 #include <QSpinBox>
 #include <QTest>
 #include <QWheelEvent>
@@ -96,6 +97,30 @@ private slots:
         fonts->showPopup();
         const int row = fonts->view()->sizeHintForRow(0);
         QVERIFY(fonts->view()->height() <= (fonts->maxVisibleItems() + 2) * row);
+    }
+
+    void sliderGoesWhereItIsClicked()
+    {
+        SettingsWindow window;
+        window.setValues(AppSettings());
+        window.show();
+        auto *slider = window.findChild<QSlider *>();
+        QVERIFY(slider);
+        QSignalSpy changed(&window, &SettingsWindow::changed);
+        const auto at = [slider](double part) {
+            return QPoint(int(slider->width() * part), slider->height() / 2);
+        };
+        QTest::mouseClick(slider, Qt::LeftButton, Qt::NoModifier, at(0.5));
+        QCOMPARE(slider->value(), 95);
+        QCOMPARE(changed.last().at(1).toInt(), 95);
+        QTest::mouseClick(slider, Qt::LeftButton, Qt::NoModifier, at(0.2));
+        QVERIFY2(qAbs(slider->value() - 92) <= 1, QByteArray::number(slider->value()).constData());
+
+        // Pressing and moving on without letting go keeps following.
+        QTest::mousePress(slider, Qt::LeftButton, Qt::NoModifier, at(0.3));
+        QTest::mouseMove(slider, at(0.7));
+        QTest::mouseRelease(slider, Qt::LeftButton, Qt::NoModifier, at(0.7));
+        QVERIFY2(qAbs(slider->value() - 97) <= 1, QByteArray::number(slider->value()).constData());
     }
 
     void wheelNeverChangesHistoryLimits()
