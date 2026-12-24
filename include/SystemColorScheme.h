@@ -22,7 +22,7 @@ public:
     // changed() brings the answer. Listening first means a switch made while
     // the question is out is not lost. At login the portal may not be
     // running yet; D-Bus starts it, and a blocking call would hold up the app.
-    // Only the first call does anything.
+    // Without an answer it asks a few more times, and again when called again.
     void start();
 
     // The last answer or change; nothing until the portal has answered.
@@ -38,9 +38,9 @@ signals:
 private:
     void read(const QString &method);
 
-    // A change signal came in: an answer to the first question is older.
-    bool m_changed = false;
-    bool m_started = false;
+    bool m_listening = false;
+    bool m_asking = false;
+    int m_failures = 0;
     std::optional<bool> m_dark;
 
 private slots:

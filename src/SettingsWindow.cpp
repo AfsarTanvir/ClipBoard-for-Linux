@@ -13,6 +13,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
@@ -21,10 +22,10 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QProxyStyle>
 #include <QRegularExpression>
 #include <QSpinBox>
 #include <QStyle>
-#include <QStyleFactory>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
@@ -53,20 +54,24 @@ void selectData(QComboBox *box, const QString &value)
 constexpr int WipeMs = 450;
 constexpr int MaxVisibleFonts = 14;
 
-// Fonts worth offering for clipboard text: Latin ones, without the
-// duplicates fontconfig lists per foundry ("Nimbus Sans [URW]"), Noto's one
+// Fonts worth offering for clipboard text: Latin ones, without Noto's one
 // font per script (Noto Sans Adlam, Noto Sans Batak...), emoji and symbols.
+// A font from several foundries is only listed as "Nimbus Sans [URW]",
+// "Nimbus Sans [UKWN]"...; it is offered once, by its plain name.
 QStringList readableFamilies()
 {
     static const QRegularExpression notoScript(
         QStringLiteral(R"(^Noto (Sans|Serif|Kufi|Naskh|Nastaliq|Looped|Rashi|Music|Color|Znamenny)\b(?! ?(Mono|Display)?$))"));
+    static const QRegularExpression foundry(QStringLiteral(R"( \[[^\]]*\]$)"));
     static const QRegularExpression symbols(
-        QStringLiteral(R"(\[|Emoji|Symbol|Dingbat|Wingding|Webding|Math|Icons?\b)"),
+        QStringLiteral(R"(Emoji|Symbol|Dingbat|Wingding|Webding|Math|Icons?\b)"),
         QRegularExpression::CaseInsensitiveOption);
     QStringList result;
-    for (const QString &family : QFontDatabase::families(QFontDatabase::Latin)) {
-        if (QFontDatabase::isPrivateFamily(family) || notoScript.match(family).hasMatch()
-            || symbols.match(family).hasMatch())
+    for (QString family : QFontDatabase::families(QFontDatabase::Latin)) {
+        if (QFontDatabase::isPrivateFamily(family))
+            continue;
+        family.remove(foundry);
+        if (notoScript.match(family).hasMatch() || symbols.match(family).hasMatch())
             continue;
         result << family;
     }
@@ -103,6 +108,26 @@ QPalette paletteFor(const Theme::Palette &c)
         p.setColor(QPalette::Disabled, role, c.textDim);
     return p;
 }
+
+// Fusion, with drop-downs as plain lists. Fusion shows them as menus, which
+// take their colours from the desktop's menu palette (dark lists in a light
+// window) and cover the screen when they are long.
+class WindowStyle : public QProxyStyle
+{
+public:
+    WindowStyle()
+        : QProxyStyle(QStringLiteral("Fusion"))
+    {
+    }
+
+    int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget,
+                  QStyleHintReturn *returnData) const override
+    {
+        if (hint == SH_ComboBox_Popup)
+            return 0;
+        return QProxyStyle::styleHint(hint, option, widget, returnData);
+    }
+};
 
 } // namespace
 
@@ -229,6 +254,7 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     buttons->button(QDialogButtonBox::RestoreDefaults)->setText(QStringLiteral("Reset to default"));
     connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this,
             &SettingsWindow::resetRequested);
+    m_close = buttons->button(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::rejected, this, &QWidget::hide);
 
     auto *layout = new QVBoxLayout(this);
@@ -252,11 +278,8 @@ SettingsWindow::SettingsWindow(QWidget *parent)
             emit changed(QStringLiteral("history/maxImages"), m_savedMaxImages);
         }
     });
-    // Scrolling the window over a box must not change it.
-    for (QSpinBox *box : {m_maxItems, m_maxImages}) {
-        box->setFocusPolicy(Qt::StrongFocus);
-        box->installEventFilter(this);
-    }
+    for (QSpinBox *box : {m_maxItems, m_maxImages})
+        box->installEventFilter(this); // see eventFilter
 
     // One style for the whole window: the desktop's style ignores parts of the
     // palette (the system's highlight in lists), so the theme wouldn't hold.
@@ -264,12 +287,11 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     // they get the style too.
     for (QComboBox *box : findChildren<QComboBox *>())
         box->view();
-    if (QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion"))) {
-        fusion->setParent(this);
-        setStyle(fusion);
-        for (QWidget *child : findChildren<QWidget *>())
-            child->setStyle(fusion);
-    }
+    m_style = new WindowStyle;
+    m_style->setParent(this);
+    setStyle(m_style);
+    for (QWidget *child : findChildren<QWidget *>())
+        child->setStyle(m_style);
 
     m_wipe = new ThemeWipe(this);
     applyTheme();
@@ -301,7 +323,11 @@ void SettingsWindow::setValues(const AppSettings &values)
         QSignalBlocker(m_pasteKeys),  QSignalBlocker(m_theme),     QSignalBlocker(m_opacity),
         QSignalBlocker(m_fontFamily), QSignalBlocker(m_fontSize),
     };
+    // The settings file may hold more than the window offers. Showing less
+    // than the real limit would make the next small edit delete history.
+    m_maxItems->setMaximum(qMax(MaxItemsLimit, values.maxItems));
     m_maxItems->setValue(values.maxItems);
+    m_maxImages->setMaximum(qMax(MaxImagesLimit, values.maxImages));
     m_maxImages->setValue(values.maxImages);
     m_savedMaxItems = m_maxItems->value();
     m_savedMaxImages = m_maxImages->value();
@@ -310,6 +336,11 @@ void SettingsWindow::setValues(const AppSettings &values)
     selectData(m_theme, values.theme);
     m_opacity->setValue(values.opacity);
     m_opacityLabel->setText(percent(m_opacity->value()));
+    // The file may name an installed font that isn't offered: list it too,
+    // so the box shows the font in use and "System font" is a real change.
+    if (!values.fontFamily.isEmpty()
+        && m_fontFamily->findData(values.fontFamily, Qt::UserRole, Qt::MatchFixedString) < 0)
+        m_fontFamily->addItem(values.fontFamily, values.fontFamily);
     selectData(m_fontFamily, values.fontFamily);
     m_fontSize->setValue(values.fontSize > 0 ? values.fontSize : SystemFontSizeSlot);
 }
@@ -327,20 +358,45 @@ void SettingsWindow::applyTheme()
         m_wipe->start(old);
 }
 
+// The wheel never changes a history limit, even in the box being edited:
+// closing the window saves what the boxes show, and that deletes history.
 bool SettingsWindow::eventFilter(QObject *watched, QEvent *event)
 {
     if (event->type() == QEvent::Wheel) {
-        auto *widget = qobject_cast<QWidget *>(watched);
-        if (widget && !widget->hasFocus()) {
-            event->ignore(); // lets the window have it
-            return true;
-        }
+        event->ignore();
+        return true;
     }
     return QWidget::eventFilter(watched, event);
 }
 
+void SettingsWindow::askReset()
+{
+    const AppSettings defaults;
+    auto *question = new QMessageBox(
+        QMessageBox::Warning, QStringLiteral("Reset to default"),
+        QStringLiteral("Reset all settings?"), QMessageBox::Cancel, this);
+    question->setInformativeText(
+        QStringLiteral("This also sets the history limits back to %1 items and %2 images. Older "
+                       "unpinned items above them are deleted and can't be brought back.")
+            .arg(defaults.maxItems)
+            .arg(defaults.maxImages));
+    QPushButton *reset = question->addButton(QStringLiteral("Reset"), QMessageBox::DestructiveRole);
+    question->setDefaultButton(QMessageBox::Cancel);
+    connect(reset, &QPushButton::clicked, this, &SettingsWindow::resetConfirmed);
+    // A window of its own, so it doesn't inherit these.
+    question->setPalette(palette());
+    question->setStyle(m_style);
+    for (QWidget *child : question->findChildren<QWidget *>())
+        child->setStyle(m_style);
+    question->setAttribute(Qt::WA_DeleteOnClose);
+    question->open(); // not exec(): the daemon must keep working meanwhile
+}
+
 void SettingsWindow::present()
 {
+    // Not on the first box, a history limit: a stray key must not change it.
+    if (!isVisible())
+        m_close->setFocus();
     show();
     raise();
     activateWindow();

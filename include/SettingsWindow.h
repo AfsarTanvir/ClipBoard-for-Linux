@@ -7,6 +7,7 @@
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QPushButton;
 class QSlider;
 class QSpinBox;
 class ThemeWipe;
@@ -46,15 +47,22 @@ public:
     // top-left corner.
     void applyTheme();
 
+    // Asks whether to reset although that deletes history, because it lowers
+    // the history limits; resetConfirmed() is a yes.
+    void askReset();
+
 signals:
     // key is the settings file key, e.g. "history/maxItems".
     void changed(const QString &key, const QVariant &value);
     void resetRequested();
+    void resetConfirmed();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    QStyle *m_style = nullptr;
+    QPushButton *m_close = nullptr;
     ThemeWipe *m_wipe = nullptr;
     int m_savedMaxItems = 0;
     int m_savedMaxImages = 0;

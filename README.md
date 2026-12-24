@@ -146,7 +146,9 @@ clipboard-linux --settings      # open the settings window (starts the app if ne
 ## Settings
 
 Open **Clipboard Settings** from the app grid, the ⚙ button in the popup, or
-`clipboard-linux --settings`. Changes apply at once; **Reset to default** puts every setting back.
+`clipboard-linux --settings`. Changes apply at once (the two history limits
+when you press Enter or leave the box, as lowering them deletes old items). **Reset to default** puts
+every setting back, and asks first if that would lower those limits.
 
 The window saves to `~/.config/clipboard-linux/clipboard-linux.conf`. You can also edit that
 file by hand (restart the app afterwards):

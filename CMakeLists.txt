@@ -80,6 +80,38 @@ if(BUILD_TESTING)
     target_link_libraries(test_theme PRIVATE Qt6::Gui Qt6::DBus Qt6::Test)
     target_compile_options(test_theme PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME test_theme COMMAND test_theme)
+
+    # Windows are tested without a display, on Qt's offscreen platform.
+    add_executable(test_settings_window
+        tests/test_settings_window.cpp
+        include/SettingsWindow.h
+        include/Theme.h
+        include/X11Activation.h
+        src/SettingsWindow.cpp
+        src/Theme.cpp
+        src/X11Activation.cpp
+    )
+    target_include_directories(test_settings_window PRIVATE include)
+    target_link_libraries(test_settings_window PRIVATE Qt6::Widgets Qt6::Test PkgConfig::XCB)
+    target_compile_options(test_settings_window PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME test_settings_window COMMAND test_settings_window)
+
+    set_tests_properties(test_settings_window PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # The daemon claims its D-Bus name, so it is tested on a bus of its own:
+    # on the session's bus the installed app may be running.
+    find_program(DBUS_RUN_SESSION dbus-run-session)
+    if(DBUS_RUN_SESSION)
+        get_target_property(APP_SOURCES clipboard-linux SOURCES)
+        list(REMOVE_ITEM APP_SOURCES src/main.cpp)
+        add_executable(test_daemon tests/test_daemon.cpp ${APP_SOURCES})
+        target_include_directories(test_daemon PRIVATE include)
+        target_link_libraries(test_daemon PRIVATE Qt6::Widgets Qt6::Sql Qt6::DBus Qt6::Test PkgConfig::XCB)
+        target_compile_options(test_daemon PRIVATE -Wall -Wextra -Wpedantic)
+        add_test(NAME test_daemon COMMAND ${DBUS_RUN_SESSION} -- $<TARGET_FILE:test_daemon>)
+        set_tests_properties(test_daemon PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()
 
 include(GNUInstallDirs)

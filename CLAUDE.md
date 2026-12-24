@@ -69,7 +69,7 @@ the lint, on both the app and the test target. Keep new code warning-free.
 CMakeLists.txt            app target, test target, install rule
 include/                  all headers (one class per file)
 src/                      matching .cpp files + main.cpp
-tests/                    QtTest unit tests (HistoryStore, Theme)
+tests/                    QtTest tests (HistoryStore, Theme, both windows, Daemon)
 packaging/                udev rule, autostart .desktop, app-grid settings .desktop,
                           GNOME shortcut installer (Python,
                           installed as clipboard-linux-shortcuts), stop-daemon.sh (quit a
@@ -222,7 +222,8 @@ them to the source. Uses `begin/endFilterChange` on Qt 6.10+ (`invalidateRowsFil
 deprecated there) and `invalidateRowsFilter` before.
 
 **`PopupWindow`** ([src/PopupWindow.cpp](src/PopupWindow.cpp))
-Frameless, always-on-top `Qt::Tool` window (400×520, rounded, painted in `paintEvent`). Holds a
+Frameless, always-on-top `Qt::Tool` window (400×520, wider only when a big font needs
+it (`fitWidth`), rounded, painted in `paintEvent`). Holds a
 clear button, a row of filter chips (checkable `QPushButton`s in a `QButtonGroup`, never
 focused), a `QListView` over `HistoryFilterModel` in a `QStackedWidget` with an empty-state label
 (its text depends on the filter), and a hint line. The clear button follows the filter
@@ -244,10 +245,14 @@ empty-state label is filtered too, or keys would do nothing while a filter is em
 - `activateRow` hides the popup **before** emitting `pasteRequested`, so focus returns to the
   target app before the paste keys are sent.
 - It hides itself when it loses activation (click elsewhere), like Windows.
-- A left-button press on an empty part (background, title, hint; labels pass the press up)
-  calls `QWindow::startSystemMove()`, so the window manager moves the frameless window. The
-  position is kept in `m_movedTo` for the session and used by `showPopup` while it is on screen.
-- `showPopup` centres on the primary screen (under XWayland the cursor position is stale), then
+- A left-button press on an empty part (background, title, hint, the list below the cards) calls
+  `QWindow::startSystemMove()` (`startDrag`), so the window manager moves the frameless window. It
+  swallows the button release, so the drag ends at the first mouse move with no button held
+  (`endDragIfReleased`; that is why the labels track the mouse), not at an Enter event, which can
+  come before the drag starts. Losing the focus while `m_moving` hides the popup only once it hasn't
+  moved for 500 ms: some window managers take the focus during a move, GNOME doesn't. The position
+  is kept in `m_movedTo` for the session and used while any screen holds the whole popup.
+- `showPopup` otherwise centres on the primary screen (under XWayland the cursor position is stale), then
   focuses via `X11Activation::activate`, retrying once after 150 ms.
 - `m_lastRow` keeps the selection across model resets after a pin or delete.
 
@@ -287,17 +292,34 @@ depends on the platform theme. Portal value 1 = dark; 0 (GNOME's default) and 2 
 portal the app stays dark.
 
 **`SettingsWindow`** ([src/SettingsWindow.cpp](src/SettingsWindow.cpp))
-A plain Qt form (system style, not the popup's theme) for every setting in the table below, plus
-"Reset to default". It holds no state of its own: `setValues(AppSettings)` shows values with
-signals blocked, and each edit emits `changed(key, value)`. `Daemon::writeSetting` writes the key
-to the documented file (which `lookup()` reads first) and `applySettings()` re-reads every setting
-through the usual validation and applies it live (store limits prune at once, so the spin boxes
-use `keyboardTracking(false)`: typing 50 must not first prune to 5). Reset writes the defaults
-instead of removing keys, which would bring back values from an older settings file. Opened by the
-popup's gear button (`settingsRequested`), D-Bus `ShowSettings`, `--settings`, and the app grid's
+A form for every setting in the table below, plus "Reset to default". It only shows values
+(`setValues(AppSettings)`, signals blocked) and reports edits (`changed(key, value)`). It must never
+delete history by accident, because lowering a limit prunes the store for good:
+- The limit boxes report on `editingFinished` (Enter, leaving the box, closing the window), not on
+  each step, and ignore the wheel altogether. `present()` puts the focus on Close, not on a limit.
+- A limit in the file above the usual range raises the box's maximum; showing it capped would make
+  the next small edit prune down to the cap.
+- `askReset()` asks first when the default limits are lower than the current ones (`open()`, never
+  `exec()`: the daemon must keep running).
+
+Colours come from `paletteFor(Theme::colors())`; `applyTheme()` sweeps the new ones in with
+`ThemeWipe` when the window is visible. `WindowStyle` (Fusion) is set on every child, because the
+desktop's style ignores parts of the palette. It also turns off `SH_ComboBox_Popup`: Fusion's
+menu-like drop-downs take their colours from the desktop's `QMenu` palette (dark lists in a light
+window) and ignore `maxVisibleItems`. The font list leaves out per-script, emoji and symbol fonts and
+names a font from several foundries once; a font in the file that isn't listed is added.
+
+`Daemon::changeSetting` collects edits and `saveSettings()` (80 ms after the last one, and on
+`Quit`) writes them to the documented file, which `lookup()` reads first, then reads back and
+applies **only what was edited**: `applyMaxItems()` / `applyMaxImages()` for the limits,
+`applyLook()` for the rest. An opacity change must not prune to a limit someone lowered in the
+file for the next start. Reset writes the defaults instead of removing keys, which would bring back
+values from an older settings file. The window opens from the popup's gear button
+(`settingsRequested`), D-Bus `ShowSettings`, `--settings`, and the app grid's
 `clipboard-linux-settings.desktop` (installed by CMake to `share/applications`, so both the .deb
 and `install.sh` get it). Theme `system`: the `SystemColorScheme` handler is connected once and
-checks `m_followSystem`; `start()` is idempotent and `isDark()` gives the last portal value.
+checks `m_followSystem`; `start()` is idempotent, `isDark()` gives the last portal value, and until
+there is one the theme stays as it is.
 
 **`Paster`** ([src/Paster.cpp](src/Paster.cpp))
 Creates a virtual keyboard on `/dev/uinput` once at startup (the compositor needs time to notice
@@ -377,7 +399,7 @@ to `migrate()`, bumps `SchemaVersion`, and gets a test like `upgradesTextOnlyDat
 ## Settings
 
 `~/.config/clipboard-linux/clipboard-linux.conf`, read in the `Daemon` constructor and again
-after every edit in the settings window (`applySettings()`); a hand edit of the file needs a
+after edits in the settings window (`saveSettings()`); a hand edit of the file needs a
 restart. Builds made before the organization name was set read
 `~/.config/Unknown Organization/clipboard-linux.conf` instead, so `lookup()` in `Daemon.cpp`
 tries the new file, the old file (and the old organization-wide
@@ -411,13 +433,14 @@ running, so the scripts can race it.
 | `paste/auto` | `true` | `false` = only put the item on the clipboard. Accepts true/false, 1/0, yes/no, on/off; anything else counts as off |
 | `paste/keys` | `ctrl+v` | `ctrl+v`, `ctrl+shift+v` (terminals) or `shift+insert`; anything else falls back to `ctrl+v` |
 | `appearance/opacity` | `100` | popup background opacity in percent; moved into 90–100 (`Theme::clampOpacity`; GNOME doesn't blur behind X11 windows, so lower leaves text on the background under a contrast of 4.5). Cards stay opaque. Not a number: reported, opaque |
-| `appearance/fontFamily` | empty | popup font; empty = the app's default (system) font. A family not in `QFontDatabase::families()` is reported and ignored |
+| `appearance/fontFamily` | empty | popup font; empty = the app's default (system) font. A family that isn't installed (`QFontDatabase::hasFamily()`) is reported and ignored |
 | `appearance/fontSize` | `0` | popup font size in points, moved into 8–20 (`Theme::font`); `0` or less = the default size. Not a number: reported, default size |
 | `appearance/theme` | `dark` | `dark`, `light` or `system` (follows GNOME's Appearance setting while running); anything else is reported and means dark |
 
-A new setting should be read in the `Daemon` constructor and in `applySettings()`, get a control
-and a default in `SettingsWindow`/`AppSettings` (and `resetSettings()`), and be documented in
-the README's Settings section.
+A new setting should be read in `applyLook()` (or, if applying it can delete something, in its own
+function called from `saveSettings()` only when its key was edited), get a control and a default in
+`SettingsWindow`/`AppSettings` (and `currentSettings()`, `resetSettings()`), and be documented in the
+README's Settings section.
 
 ## Why the Wayland workarounds exist (don't "simplify" them away)
 
@@ -469,7 +492,13 @@ of focusing it.
 - Tests that depend on ordering sleep a few ms (`QThread::msleep(2)`) between adds, because
   order comes from millisecond timestamps.
 - Any change to `HistoryStore` behaviour needs a test here.
-- The watcher, popup, D-Bus and paste paths have no automated tests; they need a real GNOME
+- [tests/test_settings_window.cpp](tests/test_settings_window.cpp) and
+  [tests/test_popup_window.cpp](tests/test_popup_window.cpp) run on Qt's offscreen platform. The
+  first sets up a dark desktop palette like GTK's, or theme bugs in drop-downs don't show.
+- [tests/test_daemon.cpp](tests/test_daemon.cpp) checks what settings edits do to the history and
+  the theme. CTest runs it in `dbus-run-session` with a temporary `HOME`; never run it on the
+  session's own bus, where the installed app owns the name.
+- The watcher and paste paths have no automated tests; they need a real GNOME
   Wayland session to check by hand (copy text and a screenshot, Super+V, pick an item, see it
   pasted; ← → through the filters). Whether GNOME mirrors image copies between Wayland apps
   and XWayland is part of that check. Say so
