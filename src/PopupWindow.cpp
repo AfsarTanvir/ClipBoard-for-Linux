@@ -24,16 +24,20 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <iterator>
 
 namespace {
 
-constexpr int PopupWidth = 400;
+constexpr int PopupWidth = 400; // wider if a big font needs it
 constexpr int PopupHeight = 520;
 constexpr int CornerRadius = 10;
 // Second focus request if the window manager had not mapped the popup yet.
 constexpr int FocusRetryMs = 150;
 constexpr int FadeInMs = 140;
+// A popup without the focus that hasn't moved for this long isn't being
+// dragged any more.
+constexpr int UnfocusedMoveMs = 500;
 
 using Filter = HistoryFilterModel::Filter;
 
@@ -127,6 +131,13 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     setFixedSize(PopupWidth, PopupHeight);
     setStyleSheet(popupStyleSheet(m_font));
     m_filterModel->setSourceModel(m_model);
+    m_unfocusedMove = new QTimer(this);
+    m_unfocusedMove->setSingleShot(true);
+    m_unfocusedMove->setInterval(UnfocusedMoveMs);
+    connect(m_unfocusedMove, &QTimer::timeout, this, [this] {
+        if (!isActiveWindow())
+            hide();
+    });
     m_fadeIn = new QPropertyAnimation(this, "windowOpacity", this);
     m_fadeIn->setStartValue(0.0);
     m_fadeIn->setEndValue(1.0);
@@ -229,6 +240,15 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     keepSpace.setRetainSizeWhenHidden(true);
     m_clearAllButton->setSizePolicy(keepSpace);
     fitClearButton();
+    fitWidth();
+
+    // A drag ends with a mouse move (see endDragIfReleased), so moves with no
+    // button held must arrive from everything the popup can be dragged by.
+    // The labels pass them on to their parents.
+    for (QWidget *widget : {static_cast<QWidget *>(this), static_cast<QWidget *>(title),
+                            static_cast<QWidget *>(hint), static_cast<QWidget *>(m_stack),
+                            static_cast<QWidget *>(m_emptyLabel)})
+        widget->setMouseTracking(true);
 
     // Remember the selected row so it survives the model reloading after a
     // pin or delete.
@@ -263,9 +283,12 @@ void PopupWindow::setOpacity(int percent)
 
 void PopupWindow::setTextFont(const QFont &font)
 {
+    if (font == m_font)
+        return;
     m_font = font;
     setStyleSheet(popupStyleSheet(m_font));
     fitClearButton();
+    fitWidth();
     // Card heights depend on the font; the delegate caches wrapped text.
     m_delegate->clearCache();
     m_list->doItemsLayout();
@@ -291,18 +314,44 @@ void PopupWindow::fitClearButton()
     m_clearAllButton->setFixedWidth(clearWidth);
 }
 
+// A big font makes the header and the chips wider than the popup: widen it
+// to hold them. The height stays, the list just shows fewer cards.
+void PopupWindow::fitWidth()
+{
+    // Buttons that are not polished yet, and sizes the layout remembers, are
+    // still those of the previous font.
+    for (const QPushButton *button : findChildren<QPushButton *>())
+        button->ensurePolished();
+    layout()->invalidate();
+    layout()->activate();
+    setFixedSize(qMax(PopupWidth, layout()->totalMinimumSize().width()), PopupHeight);
+}
+
+// Where the user dragged the popup last, while a screen still shows all of
+// it; otherwise the centre of the primary screen. Under XWayland the cursor
+// position is stale while the pointer is over Wayland windows, so it is not
+// used.
+void PopupWindow::moveToPlace()
+{
+    if (m_movedTo) {
+        const QRect place(*m_movedTo, size());
+        const QList<QScreen *> screens = QGuiApplication::screens();
+        if (std::any_of(screens.begin(), screens.end(), [&place](const QScreen *screen) {
+                return screen->availableGeometry().contains(place);
+            })) {
+            move(place.topLeft());
+            return;
+        }
+    }
+    if (const QScreen *screen = QGuiApplication::primaryScreen())
+        move(screen->availableGeometry().center() - rect().center());
+}
+
 void PopupWindow::showPopup()
 {
-    // Centre on the primary screen. Under XWayland the cursor position is
-    // stale while the pointer is over Wayland windows, so it is not used.
-    if (QScreen *screen = QGuiApplication::primaryScreen()) {
-        const QRect area = screen->availableGeometry();
-        // Where the user dragged it last, while that is still on screen.
-        if (m_movedTo && area.contains(QRect(*m_movedTo, size())))
-            move(*m_movedTo);
-        else
-            move(area.center() - rect().center());
-    }
+    // Already open: leave it where it is, the user may have dragged it.
+    if (!isVisible())
+        moveToPlace();
 
     // Always open on All, so the numbers on the cards are the ones
     // Ctrl+Alt+1..9 paste.
@@ -342,9 +391,23 @@ bool PopupWindow::eventFilter(QObject *watched, QEvent *event)
 
     if (watched == m_list->viewport()) {
         switch (event->type()) {
+        case QEvent::MouseButtonPress: {
+            // The empty area below the cards drags the popup, like the rest
+            // of the background.
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            m_moving = false; // a new press: whatever was before is over
+            if (mouse->button() == Qt::LeftButton
+                && !m_list->indexAt(mouse->position().toPoint()).isValid() && startDrag())
+                return true;
+            break;
+        }
         case QEvent::MouseButtonRelease:
+            // The end of a drag is not a click on a card.
+            if (endDragIfReleased(static_cast<QMouseEvent *>(event)))
+                return true;
             return handleClick(static_cast<QMouseEvent *>(event));
         case QEvent::MouseMove: {
+            endDragIfReleased(static_cast<QMouseEvent *>(event));
             // Repaint the card under the pointer, so its hovered pin / cross
             // button highlights. (The list repaints a card the pointer
             // enters or leaves itself.)
@@ -515,32 +578,88 @@ qint64 PopupWindow::idAt(int row) const
     return item ? item->id : 0;
 }
 
-// A drag on any empty part (background, title, hint) moves the popup. The
-// window manager does the move (_NET_WM_MOVERESIZE through Qt), so it works
-// for a frameless window under XWayland too.
+// A drag on any empty part (background, title, hint, below the cards) moves
+// the popup. The window manager does the move (_NET_WM_MOVERESIZE through
+// Qt), so it works for a frameless window under XWayland too.
+bool PopupWindow::startDrag()
+{
+    if (!windowHandle() || !windowHandle()->startSystemMove())
+        return false;
+    m_moving = true;
+    m_dragged = true;
+    return true;
+}
+
+// The window manager keeps the pointer during the move and swallows the
+// button release, so usually the first sign that the drag is over is a mouse
+// move with no button held. (An Enter event is not one: Qt lets go of the
+// pointer to start the move, so an Enter can come before the drag begins.)
+bool PopupWindow::endDragIfReleased(const QMouseEvent *event)
+{
+    if (!m_moving || event->buttons() != Qt::NoButton)
+        return false;
+    m_moving = false;
+    m_unfocusedMove->stop();
+    // The move may have taken the focus. Without it the keys do nothing, and
+    // a click elsewhere would not close the popup.
+    if (!isActiveWindow()) {
+        activateWindow();
+        X11Activation::activate(this);
+    }
+    return true;
+}
+
 void PopupWindow::mousePressEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::LeftButton && windowHandle() && windowHandle()->startSystemMove()) {
-        m_moving = true;
+    if (event->button() == Qt::LeftButton && startDrag()) {
         event->accept();
         return;
     }
     QWidget::mousePressEvent(event);
 }
 
-void PopupWindow::moveEvent(QMoveEvent *event)
+void PopupWindow::mouseMoveEvent(QMouseEvent *event)
 {
-    QWidget::moveEvent(event);
-    if (m_moving && isVisible())
+    endDragIfReleased(event);
+    QWidget::mouseMoveEvent(event);
+}
+
+void PopupWindow::mouseReleaseEvent(QMouseEvent *event)
+{
+    endDragIfReleased(event);
+    QWidget::mouseReleaseEvent(event);
+}
+
+void PopupWindow::hideEvent(QHideEvent *event)
+{
+    if (m_dragged)
         m_movedTo = pos();
+    m_moving = false;
+    m_dragged = false;
+    m_unfocusedMove->stop();
+    QWidget::hideEvent(event);
 }
 
 void PopupWindow::changeEvent(QEvent *event)
 {
-    // Like Windows: clicking anywhere else closes the popup.
-    if (event->type() == QEvent::ActivationChange && !isActiveWindow())
-        hide();
+    // Like Windows: clicking anywhere else closes the popup. Some window
+    // managers take the focus while they move it (GNOME doesn't); that must
+    // not close it. But m_moving may also be left over from a click on the
+    // title with no mouse move since, so it only counts while the popup moves.
+    if (event->type() == QEvent::ActivationChange && !isActiveWindow()) {
+        if (m_moving)
+            m_unfocusedMove->start();
+        else
+            hide();
+    }
     QWidget::changeEvent(event);
+}
+
+void PopupWindow::moveEvent(QMoveEvent *event)
+{
+    if (m_unfocusedMove->isActive())
+        m_unfocusedMove->start();
+    QWidget::moveEvent(event);
 }
 
 void PopupWindow::paintEvent(QPaintEvent *)

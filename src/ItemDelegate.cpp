@@ -68,6 +68,16 @@ QFont scaledFont(const QFont &font, qreal factor)
     return scaled;
 }
 
+// The badge keeps its size, so its digit stops growing with the font once a
+// line of it is as tall as the badge.
+QFont badgeFont(const QFont &font)
+{
+    QFont badge = scaledFont(font, SmallFontScale);
+    badge.setBold(true);
+    const int height = QFontMetrics(badge).height();
+    return height > BadgeSize ? scaledFont(badge, qreal(BadgeSize) / height) : badge;
+}
+
 // The start of the text as shown: leading blank lines skipped (the first
 // line's indentation kept), trailing white space dropped, tabs as spaces,
 // and newlines as the line breaks QTextLayout understands.
@@ -372,9 +382,7 @@ void ItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
         QPainterPath badgePath;
         badgePath.addRoundedRect(QRectF(badge), 4, 4);
         painter->fillPath(badgePath, Theme::colors().badge);
-        QFont badgeFont = scaledFont(option.font, SmallFontScale);
-        badgeFont.setBold(true);
-        painter->setFont(badgeFont);
+        painter->setFont(badgeFont(option.font));
         painter->setPen(Theme::colors().textDim);
         painter->drawText(badge, Qt::AlignCenter, QString::number(index.row() + 1));
     }

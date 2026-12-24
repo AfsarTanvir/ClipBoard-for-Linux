@@ -51,7 +51,8 @@ constexpr int MaxOpacity = 100;
 int clampOpacity(int percent);
 
 // Text size in points (setting appearance/fontSize). The popup keeps its
-// size, so a bigger font only means fewer cards fit.
+// height, so a bigger font means fewer cards fit; it only gets wider when its
+// buttons need the room.
 constexpr int MinFontSize = 8;
 constexpr int MaxFontSize = 20;
 
