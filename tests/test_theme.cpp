@@ -71,6 +71,33 @@ private slots:
         QVERIFY(contrast(p.onAccent, p.accent) >= MinTextContrast);
     }
 
+    void clampsOpacity()
+    {
+        QCOMPARE(Theme::clampOpacity(95), 95);
+        QCOMPARE(Theme::clampOpacity(10), Theme::MinOpacity);
+        QCOMPARE(Theme::clampOpacity(-5), Theme::MinOpacity);
+        QCOMPARE(Theme::clampOpacity(150), Theme::MaxOpacity);
+    }
+
+    // Text on the popup's own background stays readable at the lowest
+    // opacity, whether a black or a white window is behind it.
+    void textIsReadableWhenTranslucent_data() { textIsReadable_data(); }
+
+    void textIsReadableWhenTranslucent()
+    {
+        QFETCH(bool, dark);
+        const Theme::Palette &p = dark ? Theme::dark() : Theme::light();
+        const double alpha = Theme::MinOpacity / 100.0;
+        for (const QColor &behind : {QColor(Qt::black), QColor(Qt::white)}) {
+            const QColor shown = QColor::fromRgbF(
+                float(alpha * p.window.redF() + (1 - alpha) * behind.redF()),
+                float(alpha * p.window.greenF() + (1 - alpha) * behind.greenF()),
+                float(alpha * p.window.blueF() + (1 - alpha) * behind.blueF()));
+            QVERIFY2(contrast(p.text, shown) >= MinTextContrast, qPrintable(shown.name()));
+            QVERIFY2(contrast(p.textDim, shown) >= MinTextContrast, qPrintable(shown.name()));
+        }
+    }
+
     void portalValues()
     {
         QVERIFY(SystemColorScheme::isDarkValue(1));

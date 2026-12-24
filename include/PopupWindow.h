@@ -1,6 +1,7 @@
 #pragma once
 
 #include "HistoryFilterModel.h"
+#include "Theme.h"
 
 #include <QWidget>
 
@@ -31,6 +32,8 @@ public:
     void toggle();
     // Repaints with Theme::colors() after the palette changed.
     void applyTheme();
+    // Background opacity in percent, Theme::MinOpacity to MaxOpacity.
+    void setOpacity(int percent);
 
 signals:
     void pasteRequested(qint64 id);
@@ -66,4 +69,5 @@ private:
     QPushButton *m_clearAllButton;
     QButtonGroup *m_filterButtons;
     int m_lastRow = 0;
+    int m_opacity = Theme::MaxOpacity;
 };

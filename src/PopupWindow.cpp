@@ -216,6 +216,12 @@ void PopupWindow::applyTheme()
     m_list->viewport()->update();
 }
 
+void PopupWindow::setOpacity(int percent)
+{
+    m_opacity = Theme::clampOpacity(percent);
+    update();
+}
+
 void PopupWindow::showPopup()
 {
     // Centre on the primary screen. Under XWayland the cursor position is
@@ -445,7 +451,9 @@ void PopupWindow::paintEvent(QPaintEvent *)
     painter.setRenderHint(QPainter::Antialiasing);
     QPainterPath path;
     path.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), CornerRadius, CornerRadius);
-    painter.fillPath(path, Theme::colors().window);
+    QColor background = Theme::colors().window;
+    background.setAlphaF(m_opacity / 100.0);
+    painter.fillPath(path, background);
     painter.setPen(Theme::colors().border);
     painter.drawPath(path);
 }
