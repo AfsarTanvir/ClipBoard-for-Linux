@@ -86,6 +86,11 @@ QString popupStyleSheet(const QFont &font)
             color: %1; background: %3; border: none; border-radius: 4px; padding: 4px 10px;
         }
         QPushButton#clearAll:hover { background: %4; }
+        QPushButton#settings {
+            color: %2; background: transparent; border: none; border-radius: 4px; padding: 0 6px;
+            font-size: %10;
+        }
+        QPushButton#settings:hover { color: %1; background: %3; }
         QPushButton#clearAll:disabled { color: %2; }
         QPushButton#chip {
             color: %2; background: transparent; border: 1px solid %5; border-radius: 11px;
@@ -126,9 +131,22 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     m_clearAllButton->setFocusPolicy(Qt::NoFocus);
     connect(m_clearAllButton, &QPushButton::clicked, this, &PopupWindow::requestClear);
 
+    // A gear sign: the font may lack the icon theme's symbolic gear.
+    auto *settingsButton = new QPushButton(QString(QChar(0x2699)));
+    settingsButton->setObjectName(QStringLiteral("settings"));
+    settingsButton->setToolTip(QStringLiteral("Settings"));
+    settingsButton->setAccessibleName(QStringLiteral("Settings"));
+    settingsButton->setFocusPolicy(Qt::NoFocus);
+    settingsButton->setCursor(Qt::PointingHandCursor);
+    connect(settingsButton, &QPushButton::clicked, this, [this] {
+        hide();
+        emit settingsRequested();
+    });
+
     auto *header = new QHBoxLayout;
     header->addWidget(title);
     header->addStretch();
+    header->addWidget(settingsButton);
     header->addWidget(m_clearAllButton);
 
     // Filter chips. They never take focus, so the keys keep going to the list.

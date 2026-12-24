@@ -2,9 +2,13 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QDBusConnectionInterface>
 #include <QDBusInterface>
 #include <QDBusReply>
+#include <QElapsedTimer>
+#include <QProcess>
 #include <QStandardPaths>
+#include <QThread>
 
 #include <cstdio>
 
@@ -18,6 +22,15 @@ void setAppInfo()
     QCoreApplication::setOrganizationName(QStringLiteral("clipboard-linux"));
     QCoreApplication::setApplicationName(QStringLiteral("clipboard-linux"));
     QCoreApplication::setApplicationVersion(QStringLiteral(APP_VERSION));
+}
+
+// How long --settings waits for a service it started.
+constexpr int StartTimeoutMs = 10'000;
+
+bool daemonRunning()
+{
+    QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
+    return bus && bus->isServiceRegistered(QString::fromLatin1(Daemon::ServiceName)).value();
 }
 
 // Sends one command to the running daemon over D-Bus.
@@ -34,7 +47,9 @@ int runClient()
         QStringLiteral("Remove all items except pinned ones."));
     const QCommandLineOption quitOption(QStringLiteral("quit"),
         QStringLiteral("Stop the background service."));
-    parser.addOptions({pasteOption, clearAllOption, quitOption});
+    const QCommandLineOption settingsOption(QStringLiteral("settings"),
+        QStringLiteral("Open the settings window (starts the background service if needed)."));
+    parser.addOptions({pasteOption, clearAllOption, quitOption, settingsOption});
     parser.process(*QCoreApplication::instance());
 
     // Check the usage before contacting the daemon, so a typo is reported
@@ -47,8 +62,22 @@ int runClient()
             std::fprintf(stderr, "--paste needs a number of 1 or more.\n");
             return 2;
         }
-    } else if (!parser.isSet(clearAllOption) && !parser.isSet(quitOption)) {
+    } else if (!parser.isSet(clearAllOption) && !parser.isSet(quitOption)
+               && !parser.isSet(settingsOption)) {
         parser.showHelp(2);
+    }
+
+    // The app grid's "Clipboard Settings" must work even if the service was
+    // stopped: start it, then wait for it to claim its name.
+    if (parser.isSet(settingsOption) && !daemonRunning()) {
+        if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), {})) {
+            std::fprintf(stderr, "Could not start clipboard-linux.\n");
+            return 1;
+        }
+        QElapsedTimer waited;
+        waited.start();
+        while (!daemonRunning() && waited.elapsed() < StartTimeoutMs)
+            QThread::msleep(100);
     }
 
     QDBusInterface daemon(QString::fromLatin1(Daemon::ServiceName),
@@ -74,6 +103,8 @@ int runClient()
         return 0;
     } else if (parser.isSet(clearAllOption)) {
         reply = daemon.call(QStringLiteral("ClearAll"));
+    } else if (parser.isSet(settingsOption)) {
+        reply = daemon.call(QStringLiteral("ShowSettings"));
     } else {
         reply = daemon.call(QStringLiteral("Quit"));
     }

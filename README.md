@@ -125,6 +125,7 @@ not used for it: `maxItems` then keeps all history and `auto` turns pasting off.
 | Remove one item | Delete | ✕ button |
 | Clear the unpinned items shown | Ctrl + Delete | "Clear all" / "Clear text" / "Clear images" |
 | Paste item N directly | Ctrl + Alt + N | – |
+| Open the settings | – | ⚙ button |
 
 The popup always opens on **All**, so the numbers on the cards are the ones Ctrl + Alt + N
 pastes. In another filter, 1–9 paste the items as numbered there, and clearing removes only
@@ -138,11 +139,16 @@ clipboard-linux                 # start the background service
 clipboard-linux --paste 2       # paste item 2
 clipboard-linux --clear-all
 clipboard-linux --quit
+clipboard-linux --settings      # open the settings window (starts the app if needed)
 ```
 
 ## Settings
 
-`~/.config/clipboard-linux/clipboard-linux.conf` (restart the app after editing):
+Open **Clipboard Settings** from the app grid, the ⚙ button in the popup, or
+`clipboard-linux --settings`. Changes apply at once; **Reset to default** puts every setting back.
+
+The window saves to `~/.config/clipboard-linux/clipboard-linux.conf`. You can also edit that
+file by hand (restart the app afterwards):
 
 ```ini
 [history]

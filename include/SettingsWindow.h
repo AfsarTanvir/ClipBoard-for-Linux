@@ -1,0 +1,59 @@
+#pragma once
+
+#include <QString>
+#include <QVariant>
+#include <QWidget>
+
+class QCheckBox;
+class QComboBox;
+class QLabel;
+class QSlider;
+class QSpinBox;
+
+// Values the settings window shows. The defaults are the app's defaults, which
+// "Reset to default" writes back.
+struct AppSettings
+{
+    int maxItems = 100;
+    int maxImages = 25;
+    bool autoPaste = true;
+    QString pasteKeys = QStringLiteral("ctrl+v");
+    QString theme = QStringLiteral("dark");
+    int opacity = 100;
+    QString fontFamily; // empty = the system font
+    int fontSize = 0;   // 0 = the system size
+};
+
+// The settings window (gear button in the popup, the app grid's "Clipboard
+// Settings", clipboard-linux --settings). It only shows values and reports
+// edits: Daemon writes them to the settings file and applies them at once, so
+// what is shown is always what the app reads.
+class SettingsWindow : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit SettingsWindow(QWidget *parent = nullptr);
+
+    // Shows values without reporting them as edits.
+    void setValues(const AppSettings &values);
+
+    // Shows the window and asks for focus (see X11Activation).
+    void present();
+
+signals:
+    // key is the settings file key, e.g. "history/maxItems".
+    void changed(const QString &key, const QVariant &value);
+    void resetRequested();
+
+private:
+    QSpinBox *m_maxItems;
+    QSpinBox *m_maxImages;
+    QCheckBox *m_autoPaste;
+    QComboBox *m_pasteKeys;
+    QComboBox *m_theme;
+    QSlider *m_opacity;
+    QLabel *m_opacityLabel;
+    QComboBox *m_fontFamily;
+    QSpinBox *m_fontSize;
+};

@@ -45,6 +45,9 @@ SystemColorScheme::SystemColorScheme(QObject *parent)
 
 void SystemColorScheme::start()
 {
+    if (m_started)
+        return;
+    m_started = true;
     QDBusConnection::sessionBus().connect(PortalService, PortalPath, SettingsInterface,
                                           QStringLiteral("SettingChanged"), this,
                                           SLOT(onSettingChanged(QString, QString, QDBusVariant)));
@@ -62,8 +65,10 @@ void SystemColorScheme::read(const QString &method)
         const QDBusMessage reply = w->reply();
         if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
             if (const std::optional<uint> number = unwrap(reply.arguments().constFirst())) {
-                if (!m_changed)
-                    emit changed(isDarkValue(*number));
+                if (!m_changed) {
+                    m_dark = isDarkValue(*number);
+                    emit changed(*m_dark);
+                }
                 return;
             }
         }
@@ -84,6 +89,7 @@ void SystemColorScheme::onSettingChanged(const QString &nameSpace, const QString
         return;
     if (const std::optional<uint> number = unwrap(value.variant())) {
         m_changed = true;
-        emit changed(isDarkValue(*number));
+        m_dark = isDarkValue(*number);
+        emit changed(*m_dark);
     }
 }

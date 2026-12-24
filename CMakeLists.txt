@@ -26,6 +26,7 @@ add_executable(clipboard-linux
     include/ItemDelegate.h
     include/Paster.h
     include/PopupWindow.h
+    include/SettingsWindow.h
     include/SystemColorScheme.h
     include/Theme.h
     include/X11Activation.h
@@ -37,6 +38,7 @@ add_executable(clipboard-linux
     src/ItemDelegate.cpp
     src/Paster.cpp
     src/PopupWindow.cpp
+    src/SettingsWindow.cpp
     src/SystemColorScheme.cpp
     src/Theme.cpp
     src/X11Activation.cpp
@@ -86,12 +88,16 @@ install(TARGETS clipboard-linux RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS packaging/gnome-shortcuts.py
     DESTINATION ${CMAKE_INSTALL_BINDIR}
     RENAME clipboard-linux-shortcuts)
+# "Clipboard Settings" in the app grid.
+set(BINARY ${CMAKE_INSTALL_FULL_BINDIR}/clipboard-linux)
+configure_file(packaging/clipboard-linux-settings.desktop clipboard-linux-settings.desktop @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/clipboard-linux-settings.desktop
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 
 # System-wide files for a .deb package (packaging/build-deb.sh turns this on).
 # install.sh installs per user instead, so it leaves this off.
 option(INSTALL_SYSTEM_FILES "Install udev rule, uinput autoload and system-wide autostart" OFF)
 if(INSTALL_SYSTEM_FILES)
-    set(BINARY ${CMAKE_INSTALL_FULL_BINDIR}/clipboard-linux)
     configure_file(packaging/clipboard-linux.desktop clipboard-linux.desktop @ONLY)
     install(FILES ${CMAKE_CURRENT_BINARY_DIR}/clipboard-linux.desktop
         DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/xdg/autostart)

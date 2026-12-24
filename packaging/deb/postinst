@@ -40,7 +40,9 @@ take_over_user_installs() {
         runuser -u "$user" -- mv -f "$entry" "$entry.replaced-by-deb" 2>/dev/null || continue
         case "$program" in
             "$home"/*)
-                for old in "$program" "$(dirname "$program")/clipboard-linux-shortcuts"; do
+                # Its app-grid entry has the same name as ours and would hide it.
+                for old in "$program" "$(dirname "$program")/clipboard-linux-shortcuts" \
+                        "$(dirname "$(dirname "$program")")/share/applications/clipboard-linux-settings.desktop"; do
                     [ -f "$old" ] || continue
                     runuser -u "$user" -- mv -f "$old" "$old.replaced-by-deb" 2>/dev/null || true
                 done

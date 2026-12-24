@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Clipboard Settings
+GenericName=Clipboard history settings
+Comment=History size, pasting, theme, transparency and font of the Super+V clipboard
+Exec=@BINARY@ --settings
+Icon=edit-paste
+Terminal=false
+Categories=Utility;Settings;
+Keywords=clipboard;history;paste;

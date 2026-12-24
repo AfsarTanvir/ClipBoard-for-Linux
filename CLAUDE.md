@@ -69,15 +69,17 @@ the lint, on both the app and the test target. Keep new code warning-free.
 CMakeLists.txt            app target, test target, install rule
 include/                  all headers (one class per file)
 src/                      matching .cpp files + main.cpp
-tests/                    QtTest unit tests (HistoryStore only)
-packaging/                udev rule, autostart .desktop, GNOME shortcut installer (Python,
+tests/                    QtTest unit tests (HistoryStore, Theme)
+packaging/                udev rule, autostart .desktop, app-grid settings .desktop,
+                          GNOME shortcut installer (Python,
                           installed as clipboard-linux-shortcuts), stop-daemon.sh (quit a
                           running daemon and wait, used by both scripts)
 packaging/deb/            .deb maintainer scripts: postinst starts the app in every logged-in
                           desktop session (systemd-run --user), prerm stops it on removal.
                           postinst also takes over a per-user install.sh copy: its autostart
-                          entry (same name as ours, so it would win) and its ~/.local/bin
-                          programs are renamed to *.replaced-by-deb, as that user
+                          entry (same name as ours, so it would win), its ~/.local/bin
+                          programs and its settings app-grid entry are renamed to
+                          *.replaced-by-deb, as that user
 packaging/build-deb*.sh   build the .deb with CPack (INSTALL_SYSTEM_FILES=ON, prefix /usr)
 install.sh / uninstall.sh per-user install into ~/.local, uses sudo for the udev rule
 doc/                      local notes, gitignored, never committed
@@ -95,8 +97,9 @@ reconfigures `build/` with `BUILD_TESTING=OFF`.
 ### Process start ([src/main.cpp](src/main.cpp))
 
 - **Any command-line argument → client mode.** A `QCoreApplication` (no GUI) parses
-  `--paste <n>`, `--clear-all`, `--quit` (plus `--help`, `--version`), makes one D-Bus call to
-  the running daemon and exits. The usage is checked before the daemon is contacted. Exit
+  `--paste <n>`, `--clear-all`, `--quit`, `--settings` (plus `--help`, `--version`), makes one
+  D-Bus call to the running daemon and exits. `--settings` first starts the daemon (detached)
+  if its name isn't on the bus and waits up to 10 s for it, so the app-grid entry always works. The usage is checked before the daemon is contacted. Exit
   codes: `0` ok (also `--help`/`--version`); `1` unknown option (rejected by
   `QCommandLineParser::process`), daemon not running, call failed, or no such item; `2`
   `--paste` isn't a number of 1 or more, or no action was given (help is printed).
@@ -280,6 +283,19 @@ ignored. Used for
 depends on the platform theme. Portal value 1 = dark; 0 (GNOME's default) and 2 = light. With no
 portal the app stays dark.
 
+**`SettingsWindow`** ([src/SettingsWindow.cpp](src/SettingsWindow.cpp))
+A plain Qt form (system style, not the popup's theme) for every setting in the table below, plus
+"Reset to default". It holds no state of its own: `setValues(AppSettings)` shows values with
+signals blocked, and each edit emits `changed(key, value)`. `Daemon::writeSetting` writes the key
+to the documented file (which `lookup()` reads first) and `applySettings()` re-reads every setting
+through the usual validation and applies it live (store limits prune at once, so the spin boxes
+use `keyboardTracking(false)`: typing 50 must not first prune to 5). Reset writes the defaults
+instead of removing keys, which would bring back values from an older settings file. Opened by the
+popup's gear button (`settingsRequested`), D-Bus `ShowSettings`, `--settings`, and the app grid's
+`clipboard-linux-settings.desktop` (installed by CMake to `share/applications`, so both the .deb
+and `install.sh` get it). Theme `system`: the `SystemColorScheme` handler is connected once and
+checks `m_followSystem`; `start()` is idempotent and `isDark()` gives the last portal value.
+
 **`Paster`** ([src/Paster.cpp](src/Paster.cpp))
 Creates a virtual keyboard on `/dev/uinput` once at startup (the compositor needs time to notice
 a new device). `paste()` opens the physical keyboards under `/dev/input/event*` (those with A
@@ -307,6 +323,7 @@ PascalCase by D-Bus convention:
 | `Show` | — | show the popup |
 | `PasteIndex` | `int number` → `bool` | paste item `number` (1 = newest); `false` if there is no such item |
 | `ClearAll` | — | remove all unpinned items |
+| `ShowSettings` | — | hide the popup, open the settings window |
 | `Quit` | — | quit the daemon |
 
 The same names are hard-coded in the `DBUS_CALL` string of
@@ -356,8 +373,9 @@ to `migrate()`, bumps `SchemaVersion`, and gets a test like `upgradesTextOnlyDat
 
 ## Settings
 
-`~/.config/clipboard-linux/clipboard-linux.conf`, read once in the `Daemon` constructor (the
-app must be restarted after editing). Builds made before the organization name was set read
+`~/.config/clipboard-linux/clipboard-linux.conf`, read in the `Daemon` constructor and again
+after every edit in the settings window (`applySettings()`); a hand edit of the file needs a
+restart. Builds made before the organization name was set read
 `~/.config/Unknown Organization/clipboard-linux.conf` instead, so `lookup()` in `Daemon.cpp`
 tries the new file, the old file (and the old organization-wide
 `~/.config/Unknown Organization.conf`), Qt's organization-wide `~/.config/clipboard-linux.conf`,
@@ -394,8 +412,9 @@ running, so the scripts can race it.
 | `appearance/fontSize` | `0` | popup font size in points, moved into 8–20 (`Theme::font`); `0` or less = the default size. Not a number: reported, default size |
 | `appearance/theme` | `dark` | `dark`, `light` or `system` (follows GNOME's Appearance setting while running); anything else is reported and means dark |
 
-A new setting should be read in the `Daemon` constructor and documented in the README's
-Settings section.
+A new setting should be read in the `Daemon` constructor and in `applySettings()`, get a control
+and a default in `SettingsWindow`/`AppSettings` (and `resetSettings()`), and be documented in
+the README's Settings section.
 
 ## Why the Wayland workarounds exist (don't "simplify" them away)
 

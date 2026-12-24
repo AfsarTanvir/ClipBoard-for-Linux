@@ -30,6 +30,7 @@ python3 packaging/gnome-shortcuts.py uninstall
 
 rm -f "$CONFIG_HOME/autostart/clipboard-linux.desktop"
 rm -f "$PREFIX/bin/clipboard-linux" "$PREFIX/bin/clipboard-linux-shortcuts"
+rm -f "$PREFIX/share/applications/clipboard-linux-settings.desktop"
 
 if [[ -f /etc/udev/rules.d/60-clipboard-linux-uinput.rules ]]; then
     echo "Removing the udev rule (needs sudo)"
