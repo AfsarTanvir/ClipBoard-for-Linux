@@ -25,6 +25,8 @@
 namespace {
 
 constexpr int DefaultMaxItems = 100;
+// Settings window edits are applied this long after the last one.
+constexpr int ApplyDelayMs = 80;
 
 // Where a setting is looked up; the first file that has the key decides:
 //   ~/.config/clipboard-linux/clipboard-linux.conf      the documented file
@@ -252,6 +254,9 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     connect(&m_popup, &PopupWindow::clearRequested, this, &Daemon::clear);
     connect(&m_popup, &PopupWindow::settingsRequested, this, &Daemon::ShowSettings);
 
+    m_applyTimer.setSingleShot(true);
+    m_applyTimer.setInterval(ApplyDelayMs);
+    connect(&m_applyTimer, &QTimer::timeout, this, &Daemon::applySettings);
     connect(&m_settingsWindow, &SettingsWindow::changed, this, &Daemon::writeSetting);
     connect(&m_settingsWindow, &SettingsWindow::resetRequested, this, &Daemon::resetSettings);
 }
@@ -479,7 +484,8 @@ void Daemon::writeSetting(const QString &key, const QVariant &value)
     settings.sync();
     if (settings.status() != QSettings::NoError)
         qWarning("Daemon: could not save %s to %s", qPrintable(key), qPrintable(settings.fileName()));
-    applySettings();
+    // A slider sends many steps a second: apply once they pause.
+    m_applyTimer.start();
 }
 
 // Writes the defaults rather than removing the keys: a removed key would
@@ -497,6 +503,7 @@ void Daemon::resetSettings()
     settings.setValue(QStringLiteral("appearance/fontFamily"), defaults.fontFamily);
     settings.setValue(QStringLiteral("appearance/fontSize"), defaults.fontSize);
     settings.sync();
+    m_applyTimer.stop();
     if (settings.status() != QSettings::NoError)
         qWarning("Daemon: could not save the default settings to %s", qPrintable(settings.fileName()));
     applySettings();

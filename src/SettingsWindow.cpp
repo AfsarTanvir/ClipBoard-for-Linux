@@ -4,6 +4,7 @@
 #include "X11Activation.h"
 
 #include <QCheckBox>
+#include <QAbstractItemView>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QEvent>
@@ -20,7 +21,10 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QRegularExpression>
 #include <QSpinBox>
+#include <QStyle>
+#include <QStyleFactory>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
@@ -47,6 +51,28 @@ void selectData(QComboBox *box, const QString &value)
 }
 
 constexpr int WipeMs = 450;
+constexpr int MaxVisibleFonts = 14;
+
+// Fonts worth offering for clipboard text: Latin ones, without the
+// duplicates fontconfig lists per foundry ("Nimbus Sans [URW]"), Noto's one
+// font per script (Noto Sans Adlam, Noto Sans Batak...), emoji and symbols.
+QStringList readableFamilies()
+{
+    static const QRegularExpression notoScript(
+        QStringLiteral(R"(^Noto (Sans|Serif|Kufi|Naskh|Nastaliq|Looped|Rashi|Music|Color|Znamenny)\b(?! ?(Mono|Display)?$))"));
+    static const QRegularExpression symbols(
+        QStringLiteral(R"(\[|Emoji|Symbol|Dingbat|Wingding|Webding|Math|Icons?\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    QStringList result;
+    for (const QString &family : QFontDatabase::families(QFontDatabase::Latin)) {
+        if (QFontDatabase::isPrivateFamily(family) || notoScript.match(family).hasMatch()
+            || symbols.match(family).hasMatch())
+            continue;
+        result << family;
+    }
+    result.removeDuplicates();
+    return result;
+}
 
 QPalette paletteFor(const Theme::Palette &c)
 {
@@ -183,8 +209,10 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     opacityRow->addWidget(m_opacityLabel);
     m_fontFamily = new QComboBox;
     m_fontFamily->addItem(QStringLiteral("System font"), QString());
-    for (const QString &family : QFontDatabase::families())
+    m_fontFamily->insertSeparator(1);
+    for (const QString &family : readableFamilies())
         m_fontFamily->addItem(family, family);
+    m_fontFamily->setMaxVisibleItems(MaxVisibleFonts);
     m_fontSize = new QSpinBox;
     m_fontSize->setRange(SystemFontSizeSlot, Theme::MaxFontSize);
     m_fontSize->setSpecialValueText(QStringLiteral("System size"));
@@ -228,6 +256,19 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     for (QSpinBox *box : {m_maxItems, m_maxImages}) {
         box->setFocusPolicy(Qt::StrongFocus);
         box->installEventFilter(this);
+    }
+
+    // One style for the whole window: the desktop's style ignores parts of the
+    // palette (the system's highlight in lists), so the theme wouldn't hold.
+    // Combo box pop-ups are created on first use; view() makes them now so
+    // they get the style too.
+    for (QComboBox *box : findChildren<QComboBox *>())
+        box->view();
+    if (QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion"))) {
+        fusion->setParent(this);
+        setStyle(fusion);
+        for (QWidget *child : findChildren<QWidget *>())
+            child->setStyle(fusion);
     }
 
     m_wipe = new ThemeWipe(this);

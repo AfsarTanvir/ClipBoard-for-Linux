@@ -9,6 +9,7 @@
 #include "SystemColorScheme.h"
 
 #include <QObject>
+#include <QTimer>
 
 #include <optional>
 
@@ -72,5 +73,6 @@ private:
     SettingsWindow m_settingsWindow;
     Paster m_paster;
     bool m_autoPaste = true;
+    QTimer m_applyTimer;
     bool m_followSystem = false; // appearance/theme=system
 };
