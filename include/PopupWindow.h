@@ -7,6 +7,8 @@
 #include <QGuiApplication>
 #include <QWidget>
 
+#include <optional>
+
 class HistoryModel;
 class ItemDelegate;
 class QButtonGroup;
@@ -50,6 +52,8 @@ signals:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void changeEvent(QEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void moveEvent(QMoveEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
 
 private:
@@ -76,5 +80,9 @@ private:
     QButtonGroup *m_filterButtons;
     int m_lastRow = 0;
     int m_opacity = Theme::MaxOpacity;
+    // Set once the user drags the popup; it then reopens there.
+    std::optional<QPoint> m_movedTo;
+    bool m_moving = false;
+    class QPropertyAnimation *m_fadeIn = nullptr;
     QFont m_font = QGuiApplication::font();
 };

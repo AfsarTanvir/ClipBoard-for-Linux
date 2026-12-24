@@ -9,10 +9,14 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QMouseEvent>
+#include <QMoveEvent>
+#include <QWindow>
 #include <QLabel>
 #include <QListView>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScreen>
@@ -29,6 +33,7 @@ constexpr int PopupHeight = 520;
 constexpr int CornerRadius = 10;
 // Second focus request if the window manager had not mapped the popup yet.
 constexpr int FocusRetryMs = 150;
+constexpr int FadeInMs = 140;
 
 using Filter = HistoryFilterModel::Filter;
 
@@ -122,6 +127,11 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     setFixedSize(PopupWidth, PopupHeight);
     setStyleSheet(popupStyleSheet(m_font));
     m_filterModel->setSourceModel(m_model);
+    m_fadeIn = new QPropertyAnimation(this, "windowOpacity", this);
+    m_fadeIn->setStartValue(0.0);
+    m_fadeIn->setEndValue(1.0);
+    m_fadeIn->setDuration(FadeInMs);
+    m_fadeIn->setEasingCurve(QEasingCurve::OutCubic);
 
     auto *title = new QLabel(QStringLiteral("Clipboard"));
     title->setObjectName(QStringLiteral("title"));
@@ -287,15 +297,24 @@ void PopupWindow::showPopup()
     // stale while the pointer is over Wayland windows, so it is not used.
     if (QScreen *screen = QGuiApplication::primaryScreen()) {
         const QRect area = screen->availableGeometry();
-        move(area.center() - rect().center());
+        // Where the user dragged it last, while that is still on screen.
+        if (m_movedTo && area.contains(QRect(*m_movedTo, size())))
+            move(*m_movedTo);
+        else
+            move(area.center() - rect().center());
     }
 
     // Always open on All, so the numbers on the cards are the ones
     // Ctrl+Alt+1..9 paste.
     setFilter(Filter::All);
 
+    // A short fade in; hiding stays instant, so the paste reaches the
+    // target app without waiting.
+    setWindowOpacity(0.0);
     show();
     raise();
+    m_fadeIn->stop();
+    m_fadeIn->start();
     activateWindow();
     X11Activation::activate(this);
     m_list->setFocus();
@@ -494,6 +513,26 @@ qint64 PopupWindow::idAt(int row) const
         return 0;
     const ClipItem *item = m_model->itemAt(m_filterModel->mapToSource(index).row());
     return item ? item->id : 0;
+}
+
+// A drag on any empty part (background, title, hint) moves the popup. The
+// window manager does the move (_NET_WM_MOVERESIZE through Qt), so it works
+// for a frameless window under XWayland too.
+void PopupWindow::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton && windowHandle() && windowHandle()->startSystemMove()) {
+        m_moving = true;
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void PopupWindow::moveEvent(QMoveEvent *event)
+{
+    QWidget::moveEvent(event);
+    if (m_moving && isVisible())
+        m_movedTo = pos();
 }
 
 void PopupWindow::changeEvent(QEvent *event)

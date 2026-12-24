@@ -244,6 +244,9 @@ empty-state label is filtered too, or keys would do nothing while a filter is em
 - `activateRow` hides the popup **before** emitting `pasteRequested`, so focus returns to the
   target app before the paste keys are sent.
 - It hides itself when it loses activation (click elsewhere), like Windows.
+- A left-button press on an empty part (background, title, hint; labels pass the press up)
+  calls `QWindow::startSystemMove()`, so the window manager moves the frameless window. The
+  position is kept in `m_movedTo` for the session and used by `showPopup` while it is on screen.
 - `showPopup` centres on the primary screen (under XWayland the cursor position is stale), then
   focuses via `X11Activation::activate`, retrying once after 150 ms.
 - `m_lastRow` keeps the selection across model resets after a pin or delete.

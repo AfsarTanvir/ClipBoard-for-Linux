@@ -126,6 +126,7 @@ not used for it: `maxItems` then keeps all history and `auto` turns pasting off.
 | Clear the unpinned items shown | Ctrl + Delete | "Clear all" / "Clear text" / "Clear images" |
 | Paste item N directly | Ctrl + Alt + N | – |
 | Open the settings | – | ⚙ button |
+| Move the popup | – | Drag an empty part (it reopens there until the app restarts) |
 
 The popup always opens on **All**, so the numbers on the cards are the ones Ctrl + Alt + N
 pastes. In another filter, 1–9 paste the items as numbered there, and clearing removes only
