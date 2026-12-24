@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Theme.h"
+
 #include <QString>
 #include <QVariant>
 #include <QWidget>
@@ -47,6 +49,10 @@ public:
     // top-left corner.
     void applyTheme();
 
+    // The popup's font and background opacity, so the choice shows here too.
+    void setTextFont(const QFont &font);
+    void setOpacity(int percent);
+
     // Asks whether to reset although that deletes history, because it lowers
     // the history limits; resetConfirmed() is a yes.
     void askReset();
@@ -59,10 +65,15 @@ signals:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
 
 private:
+    void fitOpacityLabel();
+
     QStyle *m_style = nullptr;
+    QPushButton *m_reset = nullptr;
     QPushButton *m_close = nullptr;
+    int m_opacityPercent = Theme::MaxOpacity;
     ThemeWipe *m_wipe = nullptr;
     int m_savedMaxItems = 0;
     int m_savedMaxImages = 0;

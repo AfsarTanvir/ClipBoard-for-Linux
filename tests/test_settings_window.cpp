@@ -131,6 +131,8 @@ private slots:
         window.present();
         QSpinBox *box = maxItemsBox(window);
         QVERIFY(!box->hasFocus()); // typing right after opening changes nothing
+        // Or a key pressed after scrolling over the box would change it.
+        QVERIFY(!(box->focusPolicy() & (Qt::WheelFocus & ~Qt::StrongFocus)));
         box->setFocus();
         for (QWidget *target : {static_cast<QWidget *>(box), static_cast<QWidget *>(box->findChild<QLineEdit *>())}) {
             const QPointF middle = target->rect().center();
@@ -152,6 +154,48 @@ private slots:
         window.setValues(values);
         QCOMPARE(maxItemsBox(window)->value(), 50'000);
         QCOMPARE(window.findChildren<QSpinBox *>().at(1)->value(), 2'000);
+    }
+
+    void resettingDropsTheLimitBeingTyped()
+    {
+        SettingsWindow window;
+        window.setValues(AppSettings());
+        window.present();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QSpinBox *box = maxItemsBox(window);
+        QSignalSpy changed(&window, &SettingsWindow::changed);
+        QSignalSpy reset(&window, &SettingsWindow::resetRequested);
+        box->setFocus();
+        box->selectAll();
+        QTest::keyClicks(box, QStringLiteral("5"));
+        QTest::mouseClick(button(window, QStringLiteral("Reset to default")), Qt::LeftButton);
+        QCOMPARE(reset.count(), 1);
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(box->value(), 100);
+    }
+
+    void showsTheChosenFontAndOpacity()
+    {
+        Theme::setDark(false);
+        SettingsWindow window;
+        window.show();
+        const QSize before = window.size();
+        window.setTextFont(Theme::font(QApplication::font(), QStringLiteral("DejaVu Serif"), 18));
+        for (QWidget *child : window.findChildren<QWidget *>()) {
+            QCOMPARE(child->font().family(), QStringLiteral("DejaVu Serif"));
+            QCOMPARE(child->font().pointSize(), 18);
+        }
+        QVERIFY(window.width() > before.width());
+        for (const QPushButton *b : window.findChildren<QPushButton *>())
+            QVERIFY(b->width() >= b->sizeHint().width());
+        window.setTextFont(Theme::font(QApplication::font(), QString(), 0));
+        QVERIFY(qAbs(window.width() - before.width()) <= 2); // small again
+        QVERIFY(qAbs(window.height() - before.height()) <= 2);
+
+        const auto cornerAlpha = [&window] { return window.grab().toImage().pixelColor(2, 2).alpha(); };
+        QCOMPARE(cornerAlpha(), 255);
+        window.setOpacity(90);
+        QVERIFY(qAbs(cornerAlpha() - 230) <= 1);
     }
 
     void askingToResetDefaultsToNo()

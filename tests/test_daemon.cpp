@@ -193,6 +193,24 @@ private slots:
         QCOMPARE(QSettings().value(QStringLiteral("history/maxImages")).toString(), maxImages);
     }
 
+    void resetDropsALimitNotYetSaved()
+    {
+        Daemon daemon(m_dbPath);
+        QVERIFY(daemon.start());
+        emit settingsWindow()->changed(QStringLiteral("history/maxItems"), 5);
+        emit settingsWindow()->resetRequested();
+        QTest::qWait(SettleMs);
+        QCOMPARE(itemCount(), 30);
+    }
+
+    void settingsWindowFollowsTheLook()
+    {
+        Daemon daemon(m_dbPath);
+        QVERIFY(daemon.start());
+        emit settingsWindow()->changed(QStringLiteral("appearance/fontSize"), 17);
+        QTRY_COMPARE(settingsWindow()->font().pointSize(), 17);
+    }
+
     void resetWritesEveryDefault()
     {
         QSettings().setValue(QStringLiteral("appearance/theme"), QStringLiteral("light"));

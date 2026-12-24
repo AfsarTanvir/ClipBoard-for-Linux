@@ -296,12 +296,14 @@ A form for every setting in the table below, plus "Reset to default". It only sh
 (`setValues(AppSettings)`, signals blocked) and reports edits (`changed(key, value)`). It must never
 delete history by accident, because lowering a limit prunes the store for good:
 - The limit boxes report on `editingFinished` (Enter, leaving the box, closing the window), not on
-  each step, and ignore the wheel altogether. `present()` puts the focus on Close, not on a limit.
+  each step, and ignore the wheel altogether (no focus from it either). `present()` puts the focus
+  on Close, not on a limit. An edit left for "Reset to default" is dropped, not saved.
 - A limit in the file above the usual range raises the box's maximum; showing it capped would make
   the next small edit prune down to the cap.
-- `askReset()` asks first when the default limits are lower than the current ones (`open()`, never
-  `exec()`: the daemon must keep running).
+- `Daemon::requestReset` has it ask first (`askReset()`) when the default limits are lower than the
+  ones the store uses (`open()`, never `exec()`: the daemon must keep running).
 
+It shows the look it sets: `setTextFont()` and `setOpacity()` get the same values as the popup's.
 Colours come from `paletteFor(Theme::colors())`; `applyTheme()` sweeps the new ones in with
 `ThemeWipe` when the window is visible. `WindowStyle` (Fusion) is set on every child, because the
 desktop's style ignores parts of the palette. It makes sliders go where they are clicked (a page

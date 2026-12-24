@@ -180,6 +180,8 @@ protected:
         QPainterPath clip;
         clip.addPolygon(oldPart);
         painter.setClipPath(clip);
+        // Replace, not blend: the window may be translucent.
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
         painter.drawPixmap(0, 0, m_old);
     }
 
@@ -192,6 +194,7 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     : QWidget(parent, Qt::Window)
 {
     setWindowTitle(QStringLiteral("Clipboard Settings"));
+    setAttribute(Qt::WA_TranslucentBackground); // see paintEvent
 
     // History. The spin boxes report a value only when it is finished (Enter,
     // leaving the box, the arrows): typing 50 must not first prune to 5.
@@ -233,7 +236,6 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     m_opacity->setRange(Theme::MinOpacity, Theme::MaxOpacity);
     m_opacity->setPageStep(2); // Page Up / Page Down
     m_opacityLabel = new QLabel(percent(Theme::MaxOpacity));
-    m_opacityLabel->setMinimumWidth(m_opacityLabel->fontMetrics().horizontalAdvance(percent(100)) + 4);
     auto *opacityRow = new QHBoxLayout;
     opacityRow->addWidget(m_opacity, 1);
     opacityRow->addWidget(m_opacityLabel);
@@ -256,8 +258,9 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     appearanceBox->setLayout(appearance);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::RestoreDefaults | QDialogButtonBox::Close);
-    buttons->button(QDialogButtonBox::RestoreDefaults)->setText(QStringLiteral("Reset to default"));
-    connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this,
+    m_reset = buttons->button(QDialogButtonBox::RestoreDefaults);
+    m_reset->setText(QStringLiteral("Reset to default"));
+    connect(m_reset, &QPushButton::clicked, this,
             &SettingsWindow::resetRequested);
     m_close = buttons->button(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::rejected, this, &QWidget::hide);
@@ -270,21 +273,26 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     layout->addWidget(buttons);
 
     // Lowering a limit deletes history, so it is saved only once the edit is
-    // done (Enter or leaving the box), not on every arrow press or wheel step.
-    connect(m_maxItems, &QSpinBox::editingFinished, this, [this] {
-        if (m_maxItems->value() != m_savedMaxItems) {
-            m_savedMaxItems = m_maxItems->value();
-            emit changed(QStringLiteral("history/maxItems"), m_savedMaxItems);
-        }
+    // done (Enter or leaving the box), not on every arrow press. Leaving it
+    // for "Reset to default" drops the edit.
+    const auto report = [this](QSpinBox *box, int *saved, const QString &key) {
+        if (focusWidget() == m_reset)
+            box->setValue(*saved);
+        if (box->value() == *saved)
+            return;
+        *saved = box->value();
+        emit changed(key, *saved);
+    };
+    connect(m_maxItems, &QSpinBox::editingFinished, this, [this, report] {
+        report(m_maxItems, &m_savedMaxItems, QStringLiteral("history/maxItems"));
     });
-    connect(m_maxImages, &QSpinBox::editingFinished, this, [this] {
-        if (m_maxImages->value() != m_savedMaxImages) {
-            m_savedMaxImages = m_maxImages->value();
-            emit changed(QStringLiteral("history/maxImages"), m_savedMaxImages);
-        }
+    connect(m_maxImages, &QSpinBox::editingFinished, this, [this, report] {
+        report(m_maxImages, &m_savedMaxImages, QStringLiteral("history/maxImages"));
     });
-    for (QSpinBox *box : {m_maxItems, m_maxImages})
-        box->installEventFilter(this); // see eventFilter
+    for (QSpinBox *box : {m_maxItems, m_maxImages}) {
+        box->setFocusPolicy(Qt::StrongFocus); // not by the wheel
+        box->installEventFilter(this);        // see eventFilter
+    }
 
     // One style for the whole window: the desktop's style ignores parts of the
     // palette (the system's highlight in lists), so the theme wouldn't hold.
@@ -298,6 +306,7 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     for (QWidget *child : findChildren<QWidget *>())
         child->setStyle(m_style);
 
+    fitOpacityLabel();
     m_wipe = new ThemeWipe(this);
     applyTheme();
     connect(m_autoPaste, &QCheckBox::toggled, this, [this](bool on) {
@@ -363,6 +372,38 @@ void SettingsWindow::applyTheme()
         m_wipe->start(old);
 }
 
+void SettingsWindow::setTextFont(const QFont &font)
+{
+    if (font == this->font())
+        return;
+    // First, or Qt 6.4 keeps a size hint made with the old font's minimum.
+    m_opacityLabel->setMinimumWidth(0);
+    setFont(font);
+    fitOpacityLabel();
+    adjustSize();
+}
+
+void SettingsWindow::setOpacity(int percent)
+{
+    m_opacityPercent = Theme::clampOpacity(percent);
+    update();
+}
+
+// As wide as its longest text, so the slider doesn't move while it changes.
+void SettingsWindow::fitOpacityLabel()
+{
+    m_opacityLabel->setMinimumWidth(
+        m_opacityLabel->fontMetrics().horizontalAdvance(percent(Theme::MaxOpacity)) + 4);
+}
+
+void SettingsWindow::paintEvent(QPaintEvent *)
+{
+    QColor background = Theme::colors().window;
+    background.setAlphaF(m_opacityPercent / 100.0);
+    QPainter painter(this);
+    painter.fillRect(rect(), background);
+}
+
 // The wheel never changes a history limit, even in the box being edited:
 // closing the window saves what the boxes show, and that deletes history.
 bool SettingsWindow::eventFilter(QObject *watched, QEvent *event)
@@ -390,6 +431,7 @@ void SettingsWindow::askReset()
     connect(reset, &QPushButton::clicked, this, &SettingsWindow::resetConfirmed);
     // A window of its own, so it doesn't inherit these.
     question->setPalette(palette());
+    question->setFont(font());
     question->setStyle(m_style);
     for (QWidget *child : question->findChildren<QWidget *>())
         child->setStyle(m_style);

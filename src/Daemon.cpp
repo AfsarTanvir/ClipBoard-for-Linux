@@ -454,8 +454,12 @@ void Daemon::applyLook()
     } else {
         setDark(mode == Theme::Mode::Dark);
     }
-    m_popup.setOpacity(opacitySetting());
-    m_popup.setTextFont(Theme::font(QApplication::font(), fontFamilySetting(), fontSizeSetting()));
+    const int opacity = opacitySetting();
+    const QFont font = Theme::font(QApplication::font(), fontFamilySetting(), fontSizeSetting());
+    m_popup.setOpacity(opacity);
+    m_popup.setTextFont(font);
+    m_settingsWindow.setOpacity(opacity);
+    m_settingsWindow.setTextFont(font);
 }
 
 // The history limits are applied only when they are what was edited: applying
@@ -533,6 +537,9 @@ void Daemon::saveSettings()
 // in the file that isn't a number, or changed by hand for the next start).
 void Daemon::requestReset()
 {
+    // A limit about to be reset must not delete anything first.
+    m_unsaved.remove(QStringLiteral("history/maxItems"));
+    m_unsaved.remove(QStringLiteral("history/maxImages"));
     saveSettings();
     const AppSettings defaults;
     if (m_store.maxUnpinned() > defaults.maxItems || m_store.maxImages() > defaults.maxImages)
