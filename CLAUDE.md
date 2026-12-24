@@ -390,6 +390,8 @@ running, so the scripts can race it.
 | `paste/auto` | `true` | `false` = only put the item on the clipboard. Accepts true/false, 1/0, yes/no, on/off; anything else counts as off |
 | `paste/keys` | `ctrl+v` | `ctrl+v`, `ctrl+shift+v` (terminals) or `shift+insert`; anything else falls back to `ctrl+v` |
 | `appearance/opacity` | `100` | popup background opacity in percent; moved into 90–100 (`Theme::clampOpacity`; GNOME doesn't blur behind X11 windows, so lower leaves text on the background under a contrast of 4.5). Cards stay opaque. Not a number: reported, opaque |
+| `appearance/fontFamily` | empty | popup font; empty = the app's default (system) font. A family not in `QFontDatabase::families()` is reported and ignored |
+| `appearance/fontSize` | `0` | popup font size in points, moved into 8–20 (`Theme::font`); `0` or less = the default size. Not a number: reported, default size |
 | `appearance/theme` | `dark` | `dark`, `light` or `system` (follows GNOME's Appearance setting while running); anything else is reported and means dark |
 
 A new setting should be read in the `Daemon` constructor and documented in the README's
@@ -429,7 +431,7 @@ of focusing it.
 ## Testing
 
 - Unit tests cover `HistoryStore` and the theme palettes
-  ([tests/test_theme.cpp](tests/test_theme.cpp): mode parsing, switching, text contrast,
+  ([tests/test_theme.cpp](tests/test_theme.cpp): mode parsing, switching, text contrast, fonts,
   portal values). The store tests are in
   [tests/test_history_store.cpp](tests/test_history_store.cpp) (`QTEST_GUILESS_MAIN`, a fresh
   SQLite file per test in a `QTemporaryDir`). Existing cases: `addsNewestFirst`,

@@ -2,12 +2,14 @@
 
 #include "Theme.h"
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDir>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QFuture>
 #include <QProcess>
 #include <QPromise>
@@ -183,6 +185,38 @@ int opacitySetting()
     return Theme::MaxOpacity;
 }
 
+// Empty = the system font. A family that isn't installed is reported and
+// the system font is used, rather than whatever Qt would substitute.
+QString fontFamilySetting()
+{
+    const QVariant value = setting(QStringLiteral("appearance/fontFamily"), QString());
+    // QSettings reads a value with a comma as a list.
+    const QString family = value.toStringList().join(QStringLiteral(", ")).trimmed();
+    if (family.isEmpty())
+        return {};
+    if (!QFontDatabase::families().contains(family, Qt::CaseInsensitive)) {
+        qWarning("Daemon: font family \"%s\" is not installed; using the system font",
+                 qPrintable(family));
+        return {};
+    }
+    return family;
+}
+
+// Points; 0 = the system size. Out of range is moved into it, not refused.
+int fontSizeSetting()
+{
+    const Lookup result = lookup(QStringLiteral("appearance/fontSize"), [](const QVariant &value) {
+        bool ok = false;
+        value.toString().trimmed().toInt(&ok);
+        return ok;
+    });
+    if (result.found)
+        return result.value.toString().trimmed().toInt();
+    if (result.rejected)
+        qWarning("Daemon: using the system font size until appearance/fontSize is fixed");
+    return 0;
+}
+
 } // namespace
 
 Daemon::Daemon(const QString &dbPath, QObject *parent)
@@ -200,6 +234,7 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     m_autoPaste = autoPasteSetting();
     applyThemeSetting();
     m_popup.setOpacity(opacitySetting());
+    m_popup.setTextFont(Theme::font(QApplication::font(), fontFamilySetting(), fontSizeSetting()));
     m_paster.setKeys(Paster::keysFromString(
         setting(QStringLiteral("paste/keys"), QStringLiteral("ctrl+v")).toString()));
 

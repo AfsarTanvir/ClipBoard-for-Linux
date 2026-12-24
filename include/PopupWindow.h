@@ -3,6 +3,8 @@
 #include "HistoryFilterModel.h"
 #include "Theme.h"
 
+#include <QFont>
+#include <QGuiApplication>
 #include <QWidget>
 
 class HistoryModel;
@@ -34,6 +36,8 @@ public:
     void applyTheme();
     // Background opacity in percent, Theme::MinOpacity to MaxOpacity.
     void setOpacity(int percent);
+    // Font for everything in the popup; lays the cards out again.
+    void setTextFont(const QFont &font);
 
 signals:
     void pasteRequested(qint64 id);
@@ -54,6 +58,7 @@ private:
     bool handleClick(QMouseEvent *event);
     void activateRow(int row);
     void setFilter(Filter filter);
+    void fitClearButton();
     void stepFilter(int step);
     void restoreSelection();
     void updateEmptyState();
@@ -70,4 +75,5 @@ private:
     QButtonGroup *m_filterButtons;
     int m_lastRow = 0;
     int m_opacity = Theme::MaxOpacity;
+    QFont m_font = QGuiApplication::font();
 };
