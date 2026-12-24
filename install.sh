@@ -2,6 +2,7 @@
 # Build clipboard-linux, install it for the current user and set it up:
 #   ~/.local/bin/clipboard-linux        the app
 #   ~/.config/autostart/...desktop      start at login ($XDG_CONFIG_HOME if set)
+#   ~/.local/share/applications/...     "Clipboard Settings" in the app grid
 #   /etc/udev/rules.d/...rules          uinput access for auto-paste (asks for sudo)
 #   GNOME shortcuts                     Super+V, Ctrl+Alt+1..9
 set -euo pipefail

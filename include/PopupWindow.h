@@ -41,6 +41,7 @@ public:
 
 signals:
     void pasteRequested(qint64 id);
+    void settingsRequested();
     void pinToggleRequested(qint64 id);
     void removeRequested(qint64 id);
     // Remove the unpinned items the filter shows (all of them for All).

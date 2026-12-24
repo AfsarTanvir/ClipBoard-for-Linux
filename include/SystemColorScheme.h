@@ -4,6 +4,8 @@
 #include <QObject>
 #include <QString>
 
+#include <optional>
+
 // Whether the desktop prefers dark or light, read from the XDG desktop
 // portal (org.freedesktop.appearance color-scheme), which GNOME's Settings >
 // Appearance switch sets. Qt 6.5+ has QStyleHints::colorScheme(), but not
@@ -20,7 +22,11 @@ public:
     // changed() brings the answer. Listening first means a switch made while
     // the question is out is not lost. At login the portal may not be
     // running yet; D-Bus starts it, and a blocking call would hold up the app.
+    // Only the first call does anything.
     void start();
+
+    // The last answer or change; nothing until the portal has answered.
+    std::optional<bool> isDark() const { return m_dark; }
 
     // The portal's value: 1 = prefer dark, 2 = prefer light, 0 = no
     // preference (GNOME's "default", which is light).
@@ -34,6 +40,8 @@ private:
 
     // A change signal came in: an answer to the first question is older.
     bool m_changed = false;
+    bool m_started = false;
+    std::optional<bool> m_dark;
 
 private slots:
     void onSettingChanged(const QString &nameSpace, const QString &key, const QDBusVariant &value);

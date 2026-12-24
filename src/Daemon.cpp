@@ -231,12 +231,14 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     , m_model(&m_store)
     , m_popup(&m_model)
 {
-    m_autoPaste = autoPasteSetting();
-    applyThemeSetting();
-    m_popup.setOpacity(opacitySetting());
-    m_popup.setTextFont(Theme::font(QApplication::font(), fontFamilySetting(), fontSizeSetting()));
-    m_paster.setKeys(Paster::keysFromString(
-        setting(QStringLiteral("paste/keys"), QStringLiteral("ctrl+v")).toString()));
+    // Connected once; it only counts while the theme follows the system.
+    connect(&m_colorScheme, &SystemColorScheme::changed, this, [this](bool dark) {
+        if (!m_followSystem)
+            return;
+        Theme::setDark(dark);
+        m_popup.applyTheme();
+    });
+    applyLook();
 
     // Not even read from the clipboard when they aren't saved.
     m_watcher.setImagesEnabled(maxImages > 0);
@@ -247,6 +249,10 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     connect(&m_popup, &PopupWindow::pinToggleRequested, this, &Daemon::togglePin);
     connect(&m_popup, &PopupWindow::removeRequested, &m_store, &HistoryStore::remove);
     connect(&m_popup, &PopupWindow::clearRequested, this, &Daemon::clear);
+    connect(&m_popup, &PopupWindow::settingsRequested, this, &Daemon::ShowSettings);
+
+    connect(&m_settingsWindow, &SettingsWindow::changed, this, &Daemon::writeSetting);
+    connect(&m_settingsWindow, &SettingsWindow::resetRequested, this, &Daemon::resetSettings);
 }
 
 bool Daemon::start()
@@ -414,20 +420,90 @@ void Daemon::setUpShortcutsOnce()
         qWarning("Daemon: could not run %s to add the GNOME shortcuts", qPrintable(script));
 }
 
-void Daemon::applyThemeSetting()
+void Daemon::applyLook()
 {
+    m_autoPaste = autoPasteSetting();
+    m_paster.setKeys(Paster::keysFromString(
+        setting(QStringLiteral("paste/keys"), QStringLiteral("ctrl+v")).toString()));
+
     const Theme::Mode mode = themeSetting();
-    if (mode == Theme::Mode::System) {
+    m_followSystem = mode == Theme::Mode::System;
+    if (m_followSystem) {
         // Dark (the look the app always had) until the portal answers, or
         // for good if there is no portal.
-        Theme::setDark(true);
-        connect(&m_colorScheme, &SystemColorScheme::changed, this, [this](bool dark) {
-            Theme::setDark(dark);
-            m_popup.applyTheme();
-        });
         m_colorScheme.start();
+        Theme::setDark(m_colorScheme.isDark().value_or(true));
     } else {
         Theme::setDark(mode == Theme::Mode::Dark);
     }
     m_popup.applyTheme();
+    m_popup.setOpacity(opacitySetting());
+    m_popup.setTextFont(Theme::font(QApplication::font(), fontFamilySetting(), fontSizeSetting()));
+}
+
+void Daemon::applySettings()
+{
+    // The store is open by now (the window can't be shown before start()).
+    m_store.setMaxUnpinned(maxItemsSetting());
+    const int maxImages = maxImagesSetting();
+    m_store.setMaxImages(maxImages < 0 ? std::numeric_limits<int>::max() : maxImages);
+    m_watcher.setImagesEnabled(maxImages > 0);
+    applyLook();
+}
+
+AppSettings Daemon::currentSettings() const
+{
+    AppSettings values;
+    values.maxItems = maxItemsSetting();
+    values.maxImages = qMax(0, maxImagesSetting());
+    values.autoPaste = autoPasteSetting();
+    values.pasteKeys = setting(QStringLiteral("paste/keys"), values.pasteKeys).toString().trimmed().toLower();
+    switch (themeSetting()) {
+    case Theme::Mode::Dark: values.theme = QStringLiteral("dark"); break;
+    case Theme::Mode::Light: values.theme = QStringLiteral("light"); break;
+    case Theme::Mode::System: values.theme = QStringLiteral("system"); break;
+    }
+    values.opacity = opacitySetting();
+    values.fontFamily = fontFamilySetting();
+    values.fontSize = fontSizeSetting();
+    return values;
+}
+
+// Written to the documented file, which lookup() reads first.
+void Daemon::writeSetting(const QString &key, const QVariant &value)
+{
+    QSettings settings;
+    settings.setValue(key, value);
+    settings.sync();
+    if (settings.status() != QSettings::NoError)
+        qWarning("Daemon: could not save %s to %s", qPrintable(key), qPrintable(settings.fileName()));
+    applySettings();
+}
+
+// Writes the defaults rather than removing the keys: a removed key would
+// come back from an older settings file (see lookup()).
+void Daemon::resetSettings()
+{
+    const AppSettings defaults;
+    QSettings settings;
+    settings.setValue(QStringLiteral("history/maxItems"), defaults.maxItems);
+    settings.setValue(QStringLiteral("history/maxImages"), defaults.maxImages);
+    settings.setValue(QStringLiteral("paste/auto"), defaults.autoPaste ? QStringLiteral("true") : QStringLiteral("false"));
+    settings.setValue(QStringLiteral("paste/keys"), defaults.pasteKeys);
+    settings.setValue(QStringLiteral("appearance/theme"), defaults.theme);
+    settings.setValue(QStringLiteral("appearance/opacity"), defaults.opacity);
+    settings.setValue(QStringLiteral("appearance/fontFamily"), defaults.fontFamily);
+    settings.setValue(QStringLiteral("appearance/fontSize"), defaults.fontSize);
+    settings.sync();
+    if (settings.status() != QSettings::NoError)
+        qWarning("Daemon: could not save the default settings to %s", qPrintable(settings.fileName()));
+    applySettings();
+    m_settingsWindow.setValues(currentSettings());
+}
+
+void Daemon::ShowSettings()
+{
+    m_popup.hide();
+    m_settingsWindow.setValues(currentSettings());
+    m_settingsWindow.present();
 }

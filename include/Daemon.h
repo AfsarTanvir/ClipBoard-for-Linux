@@ -5,6 +5,7 @@
 #include "HistoryStore.h"
 #include "Paster.h"
 #include "PopupWindow.h"
+#include "SettingsWindow.h"
 #include "SystemColorScheme.h"
 
 #include <QObject>
@@ -42,6 +43,7 @@ public slots:
     // there is no such item.
     Q_SCRIPTABLE bool PasteIndex(int number);
     Q_SCRIPTABLE void ClearAll();
+    Q_SCRIPTABLE void ShowSettings();
     Q_SCRIPTABLE void Quit();
 
 private:
@@ -54,13 +56,21 @@ private:
     void togglePin(qint64 id);
     std::optional<ClipItem> findItem(qint64 id) const;
     void setUpShortcutsOnce();
-    void applyThemeSetting();
+    // Reads the look and paste settings and applies them.
+    void applyLook();
+    // Reads every setting again and applies it (after an edit in the window).
+    void applySettings();
+    AppSettings currentSettings() const;
+    void writeSetting(const QString &key, const QVariant &value);
+    void resetSettings();
 
     HistoryStore m_store;
     ClipboardWatcher m_watcher;
     HistoryModel m_model;
     PopupWindow m_popup;
     SystemColorScheme m_colorScheme;
+    SettingsWindow m_settingsWindow;
     Paster m_paster;
     bool m_autoPaste = true;
+    bool m_followSystem = false; // appearance/theme=system
 };
