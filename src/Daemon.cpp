@@ -237,6 +237,7 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
             return;
         Theme::setDark(dark);
         m_popup.applyTheme();
+        m_settingsWindow.applyTheme();
     });
     applyLook();
 
@@ -437,6 +438,7 @@ void Daemon::applyLook()
         Theme::setDark(mode == Theme::Mode::Dark);
     }
     m_popup.applyTheme();
+    m_settingsWindow.applyTheme();
     m_popup.setOpacity(opacitySetting());
     m_popup.setTextFont(Theme::font(QApplication::font(), fontFamilySetting(), fontSizeSetting()));
 }

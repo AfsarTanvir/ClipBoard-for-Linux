@@ -9,6 +9,7 @@ class QComboBox;
 class QLabel;
 class QSlider;
 class QSpinBox;
+class ThemeWipe;
 
 // Values the settings window shows. The defaults are the app's defaults, which
 // "Reset to default" writes back.
@@ -41,12 +42,22 @@ public:
     // Shows the window and asks for focus (see X11Activation).
     void present();
 
+    // Takes Theme::colors(); when shown, the new colours sweep in from the
+    // top-left corner.
+    void applyTheme();
+
 signals:
     // key is the settings file key, e.g. "history/maxItems".
     void changed(const QString &key, const QVariant &value);
     void resetRequested();
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
+    ThemeWipe *m_wipe = nullptr;
+    int m_savedMaxItems = 0;
+    int m_savedMaxImages = 0;
     QSpinBox *m_maxItems;
     QSpinBox *m_maxImages;
     QCheckBox *m_autoPaste;
