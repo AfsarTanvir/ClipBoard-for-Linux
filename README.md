@@ -159,6 +159,8 @@ keys=ctrl+v          ; ctrl+v | ctrl+shift+v (terminals) | shift+insert
 theme=dark           ; dark | light | system (follows Settings > Appearance, also
                      ; when you switch it later; anything else means dark)
 opacity=100          ; popup background in percent, 90-100 (cards stay solid)
+fontFamily=          ; empty = the system font; a font that isn't installed is ignored
+fontSize=0           ; points, 8-20; 0 = the system size
 ```
 
 Images are stored as PNG in the history database: a screenshot usually takes 0.1–5 MB, so 25

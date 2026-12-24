@@ -70,6 +70,16 @@ int clampOpacity(int percent)
     return qBound(MinOpacity, percent, MaxOpacity);
 }
 
+QFont font(const QFont &base, const QString &family, int pointSize)
+{
+    QFont result = base;
+    if (!family.trimmed().isEmpty())
+        result.setFamilies({family.trimmed()});
+    if (pointSize > 0)
+        result.setPointSize(qBound(MinFontSize, pointSize, MaxFontSize));
+    return result;
+}
+
 std::optional<Mode> modeFromString(const QString &text)
 {
     const QString word = text.trimmed().toLower();

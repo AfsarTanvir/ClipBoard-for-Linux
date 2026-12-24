@@ -14,6 +14,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QStackedWidget>
 #include <QTimer>
@@ -59,10 +60,27 @@ const FilterChip &chipFor(Filter filter)
     return FilterChips[0];
 }
 
-QString popupStyleSheet()
+// The title is this much bigger than the rest (11 pt over the usual 9 pt).
+constexpr qreal TitleFontScale = 1.2;
+
+// A CSS font-size for font, scaled.
+QString cssFontSize(const QFont &font, qreal scale)
 {
+    if (font.pointSizeF() > 0)
+        return QStringLiteral("%1pt").arg(font.pointSizeF() * scale, 0, 'f', 1);
+    return QStringLiteral("%1px").arg(qMax(1, qRound(font.pixelSize() * scale)));
+}
+
+// The font goes in the style sheet: widgets it styles don't take a font set
+// with QWidget::setFont on their parent, so that would reach only some.
+QString popupStyleSheet(const QFont &font)
+{
+    // Quotes, backslashes and braces would end the value early.
+    QString family = font.family();
+    family.remove(QRegularExpression(QStringLiteral(R"(["\\;{}])")));
     return QStringLiteral(R"(
-        QLabel#title { color: %1; font-weight: 600; font-size: 11pt; }
+        * { font-family: "%8"; font-size: %9; }
+        QLabel#title { color: %1; font-weight: 600; font-size: %10; }
         QLabel#hint, QLabel#empty { color: %2; }
         QPushButton#clearAll {
             color: %1; background: %3; border: none; border-radius: 4px; padding: 4px 10px;
@@ -83,7 +101,8 @@ QString popupStyleSheet()
     )")
         .arg(Theme::colors().text.name(), Theme::colors().textDim.name(), Theme::colors().card.name(),
              Theme::colors().cardSelected.name(), Theme::colors().border.name(), Theme::colors().onAccent.name(),
-             Theme::colors().accent.name());
+             Theme::colors().accent.name(), family, cssFontSize(font, 1),
+             cssFontSize(font, TitleFontScale));
 }
 
 } // namespace
@@ -96,7 +115,7 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     setAttribute(Qt::WA_TranslucentBackground);
     setWindowTitle(QStringLiteral("Clipboard"));
     setFixedSize(PopupWidth, PopupHeight);
-    setStyleSheet(popupStyleSheet());
+    setStyleSheet(popupStyleSheet(m_font));
     m_filterModel->setSourceModel(m_model);
 
     auto *title = new QLabel(QStringLiteral("Clipboard"));
@@ -165,6 +184,7 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     auto *hint = new QLabel(QStringLiteral("Enter paste · P pin · Del remove · ← → filter · Esc close"));
     hint->setObjectName(QStringLiteral("hint"));
     hint->setAlignment(Qt::AlignCenter);
+    hint->setWordWrap(true); // two lines with a big font
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 12, 8, 10);
@@ -176,20 +196,11 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
 
     // Switching filters must not move or resize anything: the clear button
     // keeps its space while hidden (Pinned has none, and the header row is
-    // as tall as the button), and is as wide as its longest label. Measured
-    // here, once it is in the window and gets the style sheet's padding.
+    // as tall as the button), and is as wide as its longest label.
     QSizePolicy keepSpace = m_clearAllButton->sizePolicy();
     keepSpace.setRetainSizeWhenHidden(true);
     m_clearAllButton->setSizePolicy(keepSpace);
-    m_clearAllButton->ensurePolished();
-    int clearWidth = 0;
-    for (const FilterChip &chip : FilterChips) {
-        if (chip.clearLabel) {
-            m_clearAllButton->setText(QString::fromUtf8(chip.clearLabel));
-            clearWidth = qMax(clearWidth, m_clearAllButton->sizeHint().width());
-        }
-    }
-    m_clearAllButton->setFixedWidth(clearWidth);
+    fitClearButton();
 
     // Remember the selected row so it survives the model reloading after a
     // pin or delete.
@@ -211,7 +222,7 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
 void PopupWindow::applyTheme()
 {
     // The style sheet holds colour values, not references: build it again.
-    setStyleSheet(popupStyleSheet());
+    setStyleSheet(popupStyleSheet(m_font));
     update();
     m_list->viewport()->update();
 }
@@ -220,6 +231,36 @@ void PopupWindow::setOpacity(int percent)
 {
     m_opacity = Theme::clampOpacity(percent);
     update();
+}
+
+void PopupWindow::setTextFont(const QFont &font)
+{
+    m_font = font;
+    setStyleSheet(popupStyleSheet(m_font));
+    fitClearButton();
+    // Card heights depend on the font; the delegate caches wrapped text.
+    m_delegate->clearCache();
+    m_list->doItemsLayout();
+    m_list->viewport()->update();
+}
+
+// Measured once the button is in the window and gets the style sheet's
+// padding, and again whenever the font changes.
+void PopupWindow::fitClearButton()
+{
+    const QString current = m_clearAllButton->text();
+    m_clearAllButton->ensurePolished();
+    m_clearAllButton->setMinimumWidth(0);
+    m_clearAllButton->setMaximumWidth(QWIDGETSIZE_MAX);
+    int clearWidth = 0;
+    for (const FilterChip &chip : FilterChips) {
+        if (chip.clearLabel) {
+            m_clearAllButton->setText(QString::fromUtf8(chip.clearLabel));
+            clearWidth = qMax(clearWidth, m_clearAllButton->sizeHint().width());
+        }
+    }
+    m_clearAllButton->setText(current);
+    m_clearAllButton->setFixedWidth(clearWidth);
 }
 
 void PopupWindow::showPopup()

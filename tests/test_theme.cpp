@@ -98,6 +98,24 @@ private slots:
         }
     }
 
+    void buildsFont()
+    {
+        QFont base(QStringLiteral("Base Sans"));
+        base.setPointSize(11);
+
+        const QFont unchanged = Theme::font(base, QString(), 0);
+        QCOMPARE(unchanged.family(), QStringLiteral("Base Sans"));
+        QCOMPARE(unchanged.pointSize(), 11);
+
+        const QFont chosen = Theme::font(base, QStringLiteral(" Other Serif "), 14);
+        QCOMPARE(chosen.family(), QStringLiteral("Other Serif"));
+        QCOMPARE(chosen.pointSize(), 14);
+
+        QCOMPARE(Theme::font(base, QString(), 2).pointSize(), Theme::MinFontSize);
+        QCOMPARE(Theme::font(base, QString(), 99).pointSize(), Theme::MaxFontSize);
+        QCOMPARE(Theme::font(base, QString(), -3).pointSize(), 11);
+    }
+
     void portalValues()
     {
         QVERIFY(SystemColorScheme::isDarkValue(1));
