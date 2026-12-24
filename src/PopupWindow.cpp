@@ -586,7 +586,6 @@ bool PopupWindow::startDrag()
     if (!windowHandle() || !windowHandle()->startSystemMove())
         return false;
     m_moving = true;
-    m_dragged = true;
     return true;
 }
 
@@ -657,6 +656,8 @@ void PopupWindow::changeEvent(QEvent *event)
 
 void PopupWindow::moveEvent(QMoveEvent *event)
 {
+    if (m_moving)
+        m_dragged = true; // not at the press: a mere click doesn't move it
     if (m_unfocusedMove->isActive())
         m_unfocusedMove->start();
     QWidget::moveEvent(event);
