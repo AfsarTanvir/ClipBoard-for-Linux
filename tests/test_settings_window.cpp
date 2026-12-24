@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QLineEdit>
+#include <QMap>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSignalSpy>
@@ -37,6 +38,19 @@ QComboBox *comboWith(SettingsWindow &window, const QString &firstItem)
             return box;
     }
     return nullptr;
+}
+
+// Types a limit, then puts the focus on "Reset to default".
+void typeLimitAndGoToReset(SettingsWindow &window, const QString &limit)
+{
+    window.setValues(AppSettings());
+    window.present();
+    QVERIFY(QTest::qWaitForWindowActive(&window));
+    QSpinBox *box = maxItemsBox(window);
+    box->setFocus();
+    box->selectAll();
+    QTest::keyClicks(box, limit);
+    button(window, QStringLiteral("Reset to default"))->setFocus();
 }
 
 } // namespace
@@ -156,46 +170,124 @@ private slots:
         QCOMPARE(window.findChildren<QSpinBox *>().at(1)->value(), 2'000);
     }
 
-    void resettingDropsTheLimitBeingTyped()
+    void resetReplacesTheLimitBeingTyped()
     {
         SettingsWindow window;
-        window.setValues(AppSettings());
-        window.present();
-        QVERIFY(QTest::qWaitForWindowActive(&window));
-        QSpinBox *box = maxItemsBox(window);
         QSignalSpy changed(&window, &SettingsWindow::changed);
         QSignalSpy reset(&window, &SettingsWindow::resetRequested);
-        box->setFocus();
-        box->selectAll();
-        QTest::keyClicks(box, QStringLiteral("5"));
+        connect(&window, &SettingsWindow::resetRequested, &window,
+                [&window] { window.setValues(AppSettings()); }); // as Daemon does
+        typeLimitAndGoToReset(window, QStringLiteral("5"));
         QTest::mouseClick(button(window, QStringLiteral("Reset to default")), Qt::LeftButton);
         QCOMPARE(reset.count(), 1);
+        QCOMPARE(maxItemsBox(window)->value(), 100);
+        button(window, QStringLiteral("Close"))->setFocus();
         QCOMPARE(changed.count(), 0);
-        QCOMPARE(box->value(), 100);
     }
 
-    void showsTheChosenFontAndOpacity()
+    void typedLimitIsSavedWithoutAReset_data()
     {
-        Theme::setDark(false);
+        QTest::addColumn<QString>("then");
+        QTest::newRow("focus moves on") << QStringLiteral("focus");
+        QTest::newRow("window closes") << QStringLiteral("close");
+    }
+
+    void typedLimitIsSavedWithoutAReset()
+    {
+        QFETCH(QString, then);
+        SettingsWindow window;
+        QSignalSpy changed(&window, &SettingsWindow::changed);
+        typeLimitAndGoToReset(window, QStringLiteral("500"));
+        QCOMPARE(changed.count(), 0); // a reset may follow
+        QCOMPARE(maxItemsBox(window)->value(), 500);
+        if (then == QLatin1String("close"))
+            window.close();
+        else
+            button(window, QStringLiteral("Close"))->setFocus();
+        QTRY_COMPARE(changed.count(), 1);
+        QCOMPARE(changed.at(0).at(0).toString(), QStringLiteral("history/maxItems"));
+        QCOMPARE(changed.at(0).at(1).toInt(), 500);
+    }
+
+    // The question takes the focus from the button; that isn't moving on.
+    void typedLimitWaitsForTheAnswer()
+    {
+        SettingsWindow window;
+        QSignalSpy changed(&window, &SettingsWindow::changed);
+        connect(&window, &SettingsWindow::resetDeclined, &window,
+                [&window] { window.setValues(AppSettings()); }); // as Daemon does
+        typeLimitAndGoToReset(window, QStringLiteral("5"));
+        window.askReset();
+        auto *question = window.findChild<QMessageBox *>();
+        QVERIFY(question);
+        QVERIFY(QTest::qWaitForWindowActive(question));
+        QTest::keyClick(question, Qt::Key_Escape);
+        QTRY_VERIFY(!window.findChild<QMessageBox *>());
+        QCOMPARE(maxItemsBox(window)->value(), 100);
+        button(window, QStringLiteral("Close"))->setFocus();
+        QCOMPARE(changed.count(), 0);
+    }
+
+    // The example changes, the window and its controls stay where they are.
+    void onlyTheExampleShowsTheChosenFont()
+    {
+        SettingsWindow window;
+        window.present();
+        auto *example = window.findChild<QWidget *>(QStringLiteral("example"));
+        QVERIFY(example);
+        // All of it shows, also on a small screen.
+        QVERIFY(example->parentWidget()->rect().contains(example->geometry()));
+        QVERIFY(window.height() < 620);
+        const QSize size = window.size();
+        const QSize hint = window.sizeHint();
+        const QImage before = example->grab().toImage();
+        QMap<QWidget *, QRect> places;
+        for (QWidget *child : window.findChildren<QWidget *>())
+            places.insert(child, child->geometry());
+
+        window.setTextFont(Theme::font(QApplication::font(), QStringLiteral("DejaVu Serif"), Theme::MaxFontSize));
+        QTest::qWait(50); // a new layout would happen now
+        QCOMPARE(example->font().family(), QStringLiteral("DejaVu Serif"));
+        QCOMPARE(example->font().pointSize(), Theme::MaxFontSize);
+        QVERIFY(example->grab().toImage() != before);
+        QCOMPARE(window.size(), size);
+        QCOMPARE(window.sizeHint(), hint);
+        for (auto it = places.cbegin(); it != places.cend(); ++it) {
+            QCOMPARE(it.key()->geometry(), it.value());
+            if (it.key() != example)
+                QCOMPARE(it.key()->font(), window.font());
+        }
+
+        window.setTextFont(Theme::font(QApplication::font(), QString(), 0));
+        QCOMPARE(example->grab().toImage(), before);
+    }
+
+    void showsTheChosenOpacity()
+    {
         SettingsWindow window;
         window.show();
-        const QSize before = window.size();
-        window.setTextFont(Theme::font(QApplication::font(), QStringLiteral("DejaVu Serif"), 18));
-        for (QWidget *child : window.findChildren<QWidget *>()) {
-            QCOMPARE(child->font().family(), QStringLiteral("DejaVu Serif"));
-            QCOMPARE(child->font().pointSize(), 18);
-        }
-        QVERIFY(window.width() > before.width());
-        for (const QPushButton *b : window.findChildren<QPushButton *>())
-            QVERIFY(b->width() >= b->sizeHint().width());
-        window.setTextFont(Theme::font(QApplication::font(), QString(), 0));
-        QVERIFY(qAbs(window.width() - before.width()) <= 2); // small again
-        QVERIFY(qAbs(window.height() - before.height()) <= 2);
-
         const auto cornerAlpha = [&window] { return window.grab().toImage().pixelColor(2, 2).alpha(); };
         QCOMPARE(cornerAlpha(), 255);
         window.setOpacity(90);
         QVERIFY(qAbs(cornerAlpha() - 230) <= 1);
+    }
+
+    // The new theme sweeps in from the top left, so the bottom right is the
+    // last to change.
+    void newThemeSweepsIn()
+    {
+        SettingsWindow window;
+        window.show();
+        const auto corner = [&window] {
+            const QImage image = window.grab().toImage();
+            return image.pixelColor(image.width() - 3, image.height() - 3);
+        };
+        QCOMPARE(corner(), Theme::dark().window);
+        Theme::setDark(false);
+        window.applyTheme();
+        QCOMPARE(corner(), Theme::dark().window);
+        QVERIFY(!Theme::isDark());
+        QTRY_COMPARE(corner(), Theme::light().window);
     }
 
     void askingToResetDefaultsToNo()
@@ -203,6 +295,7 @@ private slots:
         SettingsWindow window;
         window.show();
         QSignalSpy confirmed(&window, &SettingsWindow::resetConfirmed);
+        QSignalSpy declined(&window, &SettingsWindow::resetDeclined);
 
         window.askReset();
         auto *question = window.findChild<QMessageBox *>();
@@ -210,12 +303,14 @@ private slots:
         QTest::keyClick(question, Qt::Key_Return);
         QTRY_VERIFY(!window.findChild<QMessageBox *>());
         QCOMPARE(confirmed.count(), 0);
+        QCOMPARE(declined.count(), 1);
 
         window.askReset();
         question = window.findChild<QMessageBox *>();
         QVERIFY(question);
         button(*question, QStringLiteral("Reset"))->click();
         QCOMPARE(confirmed.count(), 1);
+        QCOMPARE(declined.count(), 1);
     }
 
     void showsAFontThatIsNotListed()

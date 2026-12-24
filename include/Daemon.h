@@ -68,6 +68,7 @@ private:
     void changeSetting(const QString &key, const QVariant &value);
     void saveSettings();
     void requestReset();
+    void declineReset();
     void resetSettings();
 
     HistoryStore m_store;
@@ -80,5 +81,6 @@ private:
     bool m_autoPaste = true;
     QTimer m_saveTimer;
     QVariantMap m_unsaved; // edits waiting for m_saveTimer
+    QVariantMap m_heldLimits; // history limits waiting for the answer to a reset
     bool m_followSystem = false; // appearance/theme=system
 };

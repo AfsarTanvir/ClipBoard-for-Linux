@@ -2,13 +2,16 @@
 
 #include "Theme.h"
 
+#include <QPointer>
 #include <QString>
 #include <QVariant>
 #include <QWidget>
 
+class CardExample;
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QMessageBox;
 class QPushButton;
 class QSlider;
 class QSpinBox;
@@ -49,12 +52,14 @@ public:
     // top-left corner.
     void applyTheme();
 
-    // The popup's font and background opacity, so the choice shows here too.
+    // The popup's font, shown in the example only: the controls must not move
+    // away from the pointer, nor the window outgrow a small screen.
     void setTextFont(const QFont &font);
+    // The popup's background opacity, shown by the window's own background.
     void setOpacity(int percent);
 
     // Asks whether to reset although that deletes history, because it lowers
-    // the history limits; resetConfirmed() is a yes.
+    // the history limits. resetConfirmed() or resetDeclined() is the answer.
     void askReset();
 
 signals:
@@ -62,19 +67,21 @@ signals:
     void changed(const QString &key, const QVariant &value);
     void resetRequested();
     void resetConfirmed();
+    void resetDeclined();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
 
 private:
-    void fitOpacityLabel();
+    void reportLimits();
 
     QStyle *m_style = nullptr;
     QPushButton *m_reset = nullptr;
     QPushButton *m_close = nullptr;
     int m_opacityPercent = Theme::MaxOpacity;
     ThemeWipe *m_wipe = nullptr;
+    QPointer<QMessageBox> m_question; // while askReset() waits for an answer
     int m_savedMaxItems = 0;
     int m_savedMaxImages = 0;
     QSpinBox *m_maxItems;
@@ -86,4 +93,5 @@ private:
     QLabel *m_opacityLabel;
     QComboBox *m_fontFamily;
     QSpinBox *m_fontSize;
+    CardExample *m_example;
 };

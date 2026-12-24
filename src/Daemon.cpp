@@ -260,6 +260,7 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     connect(&m_settingsWindow, &SettingsWindow::changed, this, &Daemon::changeSetting);
     connect(&m_settingsWindow, &SettingsWindow::resetRequested, this, &Daemon::requestReset);
     connect(&m_settingsWindow, &SettingsWindow::resetConfirmed, this, &Daemon::resetSettings);
+    connect(&m_settingsWindow, &SettingsWindow::resetDeclined, this, &Daemon::declineReset);
 }
 
 bool Daemon::start()
@@ -537,9 +538,12 @@ void Daemon::saveSettings()
 // in the file that isn't a number, or changed by hand for the next start).
 void Daemon::requestReset()
 {
-    // A limit about to be reset must not delete anything first.
-    m_unsaved.remove(QStringLiteral("history/maxItems"));
-    m_unsaved.remove(QStringLiteral("history/maxImages"));
+    // A limit not saved yet waits for the answer, apart from the other edits:
+    // saving those meanwhile (ShowSettings, Quit) must not delete anything.
+    for (const QString &key : {QStringLiteral("history/maxItems"), QStringLiteral("history/maxImages")}) {
+        if (m_unsaved.contains(key))
+            m_heldLimits.insert(key, m_unsaved.take(key));
+    }
     saveSettings();
     const AppSettings defaults;
     if (m_store.maxUnpinned() > defaults.maxItems || m_store.maxImages() > defaults.maxImages)
@@ -548,11 +552,22 @@ void Daemon::requestReset()
         resetSettings();
 }
 
+// Everything stays as it was before the click on "Reset to default". A limit
+// typed but not entered goes back to the one in use: after "Cancel" nobody
+// expects a lower one to delete history.
+void Daemon::declineReset()
+{
+    m_unsaved.insert(std::exchange(m_heldLimits, {}));
+    saveSettings();
+    m_settingsWindow.setValues(currentSettings());
+}
+
 // Writes the defaults rather than removing the keys: a removed key would
 // come back from an older settings file (see lookup()).
 void Daemon::resetSettings()
 {
     const AppSettings defaults;
+    m_heldLimits.clear();
     m_unsaved = {
         {QStringLiteral("history/maxItems"), defaults.maxItems},
         {QStringLiteral("history/maxImages"), defaults.maxImages},

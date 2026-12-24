@@ -10,7 +10,9 @@
 #include <QElapsedTimer>
 #include <QImage>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSettings>
+#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -203,12 +205,56 @@ private slots:
         QCOMPARE(itemCount(), 30);
     }
 
+    // Entered just before the click on "Reset to default".
+    void limitNotYetSavedWaitsForTheAnswer_data()
+    {
+        QTest::addColumn<QString>("answer");
+        QTest::addColumn<int>("limit");
+        QTest::newRow("cancel") << QStringLiteral("Cancel") << 20;
+        QTest::newRow("reset") << QStringLiteral("Reset") << 100;
+        QTest::newRow("quit") << QString() << 200;
+    }
+
+    void limitNotYetSavedWaitsForTheAnswer()
+    {
+        QFETCH(QString, answer);
+        QFETCH(int, limit);
+        QSettings().setValue(QStringLiteral("history/maxItems"), 200);
+        Daemon daemon(m_dbPath);
+        QVERIFY(daemon.start());
+        emit settingsWindow()->changed(QStringLiteral("history/maxItems"), 20);
+        emit settingsWindow()->changed(QStringLiteral("appearance/opacity"), 95);
+        emit settingsWindow()->resetRequested();
+        auto *question = settingsWindow()->findChild<QMessageBox *>();
+        QVERIFY(question);
+        daemon.ShowSettings(); // from the app grid
+        QTest::qWait(SettleMs);
+        QCOMPARE(itemCount(), 30); // nothing is deleted before the answer
+        QCOMPARE(QSettings().value(QStringLiteral("appearance/opacity")).toInt(), 95);
+
+        if (answer.isEmpty())
+            daemon.Quit();
+        for (QPushButton *button : question->findChildren<QPushButton *>()) {
+            if (button->text().remove(QLatin1Char('&')) == answer) {
+                button->click();
+                break;
+            }
+        }
+        QTest::qWait(SettleMs);
+        QCOMPARE(QSettings().value(QStringLiteral("history/maxItems")).toInt(), limit);
+        QCOMPARE(itemCount(), qMin(30, limit));
+        if (!answer.isEmpty())
+            QCOMPARE(settingsWindow()->findChildren<QSpinBox *>().at(0)->value(), limit);
+    }
+
     void settingsWindowFollowsTheLook()
     {
         Daemon daemon(m_dbPath);
         QVERIFY(daemon.start());
         emit settingsWindow()->changed(QStringLiteral("appearance/fontSize"), 17);
-        QTRY_COMPARE(settingsWindow()->font().pointSize(), 17);
+        auto *example = settingsWindow()->findChild<QWidget *>(QStringLiteral("example"));
+        QVERIFY(example);
+        QTRY_COMPARE(example->font().pointSize(), 17);
     }
 
     void resetWritesEveryDefault()

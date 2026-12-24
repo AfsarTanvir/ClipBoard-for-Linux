@@ -297,16 +297,24 @@ A form for every setting in the table below, plus "Reset to default". It only sh
 delete history by accident, because lowering a limit prunes the store for good:
 - The limit boxes report on `editingFinished` (Enter, leaving the box, closing the window), not on
   each step, and ignore the wheel altogether (no focus from it either). `present()` puts the focus
-  on Close, not on a limit. An edit left for "Reset to default" is dropped, not saved.
+  on Close, not on a limit. While "Reset to default" has the focus an edit waits: a reset replaces
+  it, moving on without one saves it (`eventFilter`).
 - A limit in the file above the usual range raises the box's maximum; showing it capped would make
   the next small edit prune down to the cap.
 - `Daemon::requestReset` has it ask first (`askReset()`) when the default limits are lower than the
-  ones the store uses (`open()`, never `exec()`: the daemon must keep running).
+  ones the store uses (`open()`, never `exec()`: the daemon must keep running). A limit not
+  saved yet waits in `m_heldLimits`, so saving other edits meanwhile (`ShowSettings`, `Quit`) can't
+  prune. `declineReset()` saves it and shows the saved values again: a limit typed but not entered
+  goes back, as nobody expects "Cancel" to delete history.
 
 It shows the look it sets: `setTextFont()` and `setOpacity()` get the same values as the popup's.
+The font is used only by `CardExample`, sample cards painted by the popup's `ItemDelegate` in a box
+of fixed height. Don't set it on the window: the window would outgrow small screens, and the font
+size arrows would move away from the pointer. The opacity is the window's own background.
 Colours come from `paletteFor(Theme::colors())`; `applyTheme()` sweeps the new ones in with
-`ThemeWipe` when the window is visible. `WindowStyle` (Fusion) is set on every child, because the
-desktop's style ignores parts of the palette. It makes sliders go where they are clicked (a page
+`ThemeWipe` when the window is visible (its picture of the old theme is taken with the old palette
+switched back on, as painting code uses `Theme::colors()`). `WindowStyle` (Fusion) is set on every
+child, because the desktop's style ignores parts of the palette. It makes sliders go where they are clicked (a page
 step is the whole 90–100 range) and turns off `SH_ComboBox_Popup`: Fusion's
 menu-like drop-downs take their colours from the desktop's `QMenu` palette (dark lists in a light
 window) and ignore `maxVisibleItems`. The font list leaves out per-script, emoji and symbol fonts and

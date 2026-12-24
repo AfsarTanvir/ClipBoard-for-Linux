@@ -84,9 +84,11 @@ if(BUILD_TESTING)
     # Windows are tested without a display, on Qt's offscreen platform.
     add_executable(test_settings_window
         tests/test_settings_window.cpp
+        include/ItemDelegate.h
         include/SettingsWindow.h
         include/Theme.h
         include/X11Activation.h
+        src/ItemDelegate.cpp
         src/SettingsWindow.cpp
         src/Theme.cpp
         src/X11Activation.cpp
