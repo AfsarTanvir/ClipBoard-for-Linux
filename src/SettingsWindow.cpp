@@ -13,6 +13,7 @@
 #include <QDialogButtonBox>
 #include <QEvent>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -60,8 +61,8 @@ void selectData(QComboBox *box, const QString &value)
 constexpr int WipeMs = 450;
 constexpr int MaxVisibleFonts = 14;
 constexpr int MinWindowWidth = 400; // the popup's, so the example wraps text like it
-constexpr int ExampleInset = 2;
-constexpr int ExampleRadius = 8;
+constexpr int ExampleRadius = 6;
+constexpr qreal TallLineHeight = 1.5; // of the font size
 
 // Fonts worth offering for clipboard text: Latin ones, without Noto's one
 // font per script (Noto Sans Adlam, Noto Sans Batak...), emoji and symbols.
@@ -200,9 +201,8 @@ private:
     QVariantAnimation m_animation;
 };
 
-// The top of a clipboard list, painted by the popup's own delegate, in the
-// chosen font. Its height never changes: like in the popup, fewer cards fit
-// when the text is bigger.
+// One clipboard card in the chosen font, painted by the popup's own delegate.
+// Its height never changes: the biggest size fits, smaller text is centred.
 class CardExample : public QWidget
 {
 public:
@@ -211,24 +211,20 @@ public:
     {
         setObjectName(QStringLiteral("example"));
         setAccessibleName(QStringLiteral("Example"));
-        const QStringList texts = {
-            QStringLiteral("Copied text"),
-            QStringLiteral("The quick brown fox jumps"),
-        };
-        // In the future, so the cards always say "Just now".
-        const qint64 justNow = QDateTime(QDate(9999, 1, 1), QTime(0, 0)).toMSecsSinceEpoch();
-        for (const QString &text : texts) {
-            auto *item = new QStandardItem;
-            item->setData(m_items.rowCount() + 1, HistoryModel::IdRole);
-            item->setData(text, HistoryModel::TextRole);
-            item->setData(justNow, HistoryModel::CreatedAtRole);
-            m_items.appendRow(item);
-        }
-        // Room for the first card in the biggest size.
-        QStyleOptionViewItem option;
-        option.font = Theme::font(QApplication::font(), QString(), Theme::MaxFontSize);
-        option.rect = QRect(0, 0, 10'000, 0);
-        setFixedHeight(m_delegate.sizeHint(option, m_items.index(0, 0)).height() + 2 * ExampleInset);
+        auto *item = new QStandardItem;
+        item->setData(QStringLiteral("Copied text"), HistoryModel::TextRole);
+        // In the future, so the card always says "Just now".
+        item->setData(QDateTime(QDate(9999, 1, 1), QTime(0, 0)).toMSecsSinceEpoch(),
+                      HistoryModel::CreatedAtRole);
+        m_items.appendRow(item);
+        // The biggest size, or the system's if that is even bigger, with room
+        // for fonts that have taller lines than the system font.
+        QFont biggest = Theme::font(QApplication::font(), QString(), Theme::MaxFontSize);
+        if (QFontInfo(QApplication::font()).pixelSize() > QFontInfo(biggest).pixelSize())
+            biggest = QApplication::font();
+        const int tallLine = qRound(TallLineHeight * QFontInfo(biggest).pixelSize());
+        setFixedHeight(cardHeight(biggest, MinWindowWidth)
+                       + qMax(0, tallLine - QFontMetrics(biggest).lineSpacing()));
     }
 
 protected:
@@ -238,22 +234,28 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         QPainterPath frame;
         frame.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), ExampleRadius, ExampleRadius);
-        painter.setClipPath(frame);
+        painter.fillPath(frame, Theme::colors().card);
+        // The delegate's card has the same colour, so its edges don't show.
         QStyleOptionViewItem option;
         option.font = font();
-        option.rect = rect().adjusted(ExampleInset, ExampleInset, -ExampleInset, -ExampleInset);
-        for (int row = 0; row < m_items.rowCount() && option.rect.top() < height(); ++row) {
-            const QModelIndex index = m_items.index(row, 0);
-            option.rect.setHeight(m_delegate.sizeHint(option, index).height());
-            m_delegate.paint(&painter, option, index);
-            option.rect.moveTop(option.rect.bottom() + 1);
-        }
+        const int height = cardHeight(option.font, width());
+        option.rect = QRect(0, qMax(0, (this->height() - height) / 2), width(), height);
+        painter.setClipPath(frame);
+        m_delegate.paint(&painter, option, m_items.index(0, 0));
         painter.setClipping(false);
         painter.setPen(Theme::colors().border);
         painter.drawPath(frame);
     }
 
 private:
+    int cardHeight(const QFont &font, int width) const
+    {
+        QStyleOptionViewItem option;
+        option.font = font;
+        option.rect = QRect(0, 0, width, 0);
+        return m_delegate.sizeHint(option, m_items.index(0, 0)).height();
+    }
+
     QStandardItemModel m_items;
     ItemDelegate m_delegate;
 };

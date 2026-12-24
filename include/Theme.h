@@ -50,14 +50,14 @@ constexpr int MinOpacity = 90;
 constexpr int MaxOpacity = 100;
 int clampOpacity(int percent);
 
-// Text size in points (setting appearance/fontSize). The popup keeps its
-// height, so a bigger font means fewer cards fit; it only gets wider when its
-// buttons need the room.
+// Size of the copied text in points (setting appearance/fontSize). The popup
+// keeps its size, so with bigger text fewer cards fit.
 constexpr int MinFontSize = 8;
 constexpr int MaxFontSize = 20;
 
-// The popup's font: base (the system font) with family, unless it is empty,
-// and pointSize, unless it is 0 or less (out of range is moved into it).
+// The font for the copied text: base (the system font) with family, unless it
+// is empty, and pointSize, unless it is 0 or less (out of range is moved into
+// it).
 QFont font(const QFont &base, const QString &family, int pointSize);
 
 // "dark", "light" or "system" (any case, surrounding spaces ignored);

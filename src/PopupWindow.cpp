@@ -29,7 +29,7 @@
 
 namespace {
 
-constexpr int PopupWidth = 400; // wider if a big font needs it
+constexpr int PopupWidth = 400; // wider if a big system font needs it
 constexpr int PopupHeight = 520;
 constexpr int CornerRadius = 10;
 // Second focus request if the window manager had not mapped the popup yet.
@@ -80,15 +80,19 @@ QString cssFontSize(const QFont &font, qreal scale)
     return QStringLiteral("%1px").arg(qMax(1, qRound(font.pixelSize() * scale)));
 }
 
-// The font goes in the style sheet: widgets it styles don't take a font set
-// with QWidget::setFont on their parent, so that would reach only some.
-QString popupStyleSheet(const QFont &font)
+// textFont is for the copied text; everything else keeps the system font, or
+// a big size would leave little room for the items. Both go in the style
+// sheet: widgets it styles don't take a font set on their parent or the app.
+QString popupStyleSheet(const QFont &textFont)
 {
-    // Quotes, backslashes and braces would end the value early.
-    QString family = font.family();
-    family.remove(QRegularExpression(QStringLiteral(R"(["\\;{}])")));
+    const QFont font = QGuiApplication::font();
+    const auto familyOf = [](const QFont &source) {
+        // Quotes, backslashes and braces would end the value early.
+        static const QRegularExpression special(QStringLiteral(R"(["\\;{}])"));
+        return source.family().remove(special);
+    };
     return QStringLiteral(R"(
-        * { font-family: "%8"; font-size: %9; }
+        * { font-family: "%11"; font-size: %12; }
         QLabel#title { color: %1; font-weight: 600; font-size: %10; }
         QLabel#hint, QLabel#empty { color: %2; }
         QPushButton#clearAll {
@@ -107,7 +111,10 @@ QString popupStyleSheet(const QFont &font)
         }
         QPushButton#chip:hover { color: %1; background: %3; }
         QPushButton#chip:checked { color: %6; background: %7; border-color: %7; }
-        QListView { background: transparent; border: none; outline: none; }
+        QListView {
+            background: transparent; border: none; outline: none;
+            font-family: "%8"; font-size: %9;
+        }
         QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
         QScrollBar::handle:vertical { background: %4; border-radius: 3px; min-height: 30px; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
@@ -115,8 +122,8 @@ QString popupStyleSheet(const QFont &font)
     )")
         .arg(Theme::colors().text.name(), Theme::colors().textDim.name(), Theme::colors().card.name(),
              Theme::colors().cardSelected.name(), Theme::colors().border.name(), Theme::colors().onAccent.name(),
-             Theme::colors().accent.name(), family, cssFontSize(font, 1),
-             cssFontSize(font, TitleFontScale));
+             Theme::colors().accent.name(), familyOf(textFont), cssFontSize(textFont, 1))
+        .arg(cssFontSize(font, TitleFontScale), familyOf(font), cssFontSize(font, 1));
 }
 
 } // namespace
@@ -223,7 +230,7 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     auto *hint = new QLabel(QStringLiteral("Enter paste · P pin · Del remove · ← → filter · Esc close"));
     hint->setObjectName(QStringLiteral("hint"));
     hint->setAlignment(Qt::AlignCenter);
-    hint->setWordWrap(true); // two lines with a big font
+    hint->setWordWrap(true); // two lines with a big system font
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 12, 8, 10);
@@ -287,8 +294,6 @@ void PopupWindow::setTextFont(const QFont &font)
         return;
     m_font = font;
     setStyleSheet(popupStyleSheet(m_font));
-    fitClearButton();
-    fitWidth();
     // Card heights depend on the font; the delegate caches wrapped text.
     m_delegate->clearCache();
     m_list->doItemsLayout();
@@ -296,7 +301,7 @@ void PopupWindow::setTextFont(const QFont &font)
 }
 
 // Measured once the button is in the window and gets the style sheet's
-// padding, and again whenever the font changes.
+// padding, and again when the system font changes.
 void PopupWindow::fitClearButton()
 {
     const QString current = m_clearAllButton->text();
@@ -314,8 +319,8 @@ void PopupWindow::fitClearButton()
     m_clearAllButton->setFixedWidth(clearWidth);
 }
 
-// A big font makes the header and the chips wider than the popup: widen it
-// to hold them. The height stays, the list just shows fewer cards.
+// A big system font makes the header and the chips wider than the popup:
+// widen it to hold them. The height stays, the list just shows fewer cards.
 void PopupWindow::fitWidth()
 {
     // Buttons that are not polished yet, and sizes the layout remembers, are
@@ -637,6 +642,19 @@ void PopupWindow::hideEvent(QHideEvent *event)
     m_dragged = false;
     m_unfocusedMove->stop();
     QWidget::hideEvent(event);
+}
+
+bool PopupWindow::event(QEvent *event)
+{
+    // The system font changed; changeEvent() doesn't get this one.
+    if (event->type() == QEvent::ApplicationFontChange) {
+        applyTheme(); // the font is in the style sheet
+        fitClearButton();
+        fitWidth();
+        m_delegate->clearCache();
+        m_list->doItemsLayout();
+    }
+    return QWidget::event(event);
 }
 
 void PopupWindow::changeEvent(QEvent *event)

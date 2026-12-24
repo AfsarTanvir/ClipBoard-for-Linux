@@ -149,7 +149,7 @@ Open **Clipboard Settings** from the app grid, the ⚙ button in the popup, or
 `clipboard-linux --settings`. Changes apply at once (the two history limits
 when you press Enter or leave the box, as lowering them deletes old items). **Reset to default** puts
 every setting back, and asks first if that would lower those limits. An example under
-**Font size** shows the chosen font.
+**Font size** shows how copied text will look.
 
 The window saves to `~/.config/clipboard-linux/clipboard-linux.conf`. You can also edit that
 file by hand (restart the app afterwards):
@@ -169,8 +169,9 @@ keys=ctrl+v          ; ctrl+v | ctrl+shift+v (terminals) | shift+insert
 theme=dark           ; dark | light | system (follows Settings > Appearance, also
                      ; when you switch it later; anything else means dark)
 opacity=100          ; popup background in percent, 90-100 (cards stay solid)
-fontFamily=          ; empty = the system font; a font that isn't installed is ignored
-fontSize=0           ; points, 8-20; 0 = the system size
+fontFamily=          ; font of the copied text; empty = the system font; a font that
+                     ; isn't installed is ignored
+fontSize=0           ; size of the copied text in points, 8-20; 0 = the system size
 ```
 
 Images are stored as PNG in the history database: a screenshot usually takes 0.1–5 MB, so 25

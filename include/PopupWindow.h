@@ -41,7 +41,7 @@ public:
     void applyTheme();
     // Background opacity in percent, Theme::MinOpacity to MaxOpacity.
     void setOpacity(int percent);
-    // Font for everything in the popup; lays the cards out again. Does
+    // Font for the copied text; lays the cards out again. Does
     // nothing if it is the one in use.
     void setTextFont(const QFont &font);
 
@@ -55,6 +55,7 @@ signals:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    bool event(QEvent *event) override;
     void changeEvent(QEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;

@@ -262,6 +262,26 @@ private slots:
         QCOMPARE(example->grab().toImage(), before);
     }
 
+    // Nothing is cut off: above and below the text there is only card.
+    void exampleShowsAWholeCard()
+    {
+        SettingsWindow window;
+        window.present();
+        auto *example = window.findChild<QWidget *>(QStringLiteral("example"));
+        QVERIFY(example);
+        for (int size = Theme::MinFontSize; size <= Theme::MaxFontSize; ++size) {
+            for (const QString &family : {QString(), QStringLiteral("DejaVu Sans Mono")}) {
+                window.setTextFont(Theme::font(QApplication::font(), family, size));
+                const QImage image = example->grab().toImage();
+                for (const int y : {8, image.height() - 9}) {
+                    for (int x = 8; x < image.width() - 8; ++x)
+                        QVERIFY2(image.pixelColor(x, y) == Theme::colors().card,
+                                 qPrintable(QStringLiteral("%1 pt %2 at %3,%4").arg(size).arg(family).arg(x).arg(y)));
+                }
+            }
+        }
+    }
+
     void showsTheChosenOpacity()
     {
         SettingsWindow window;

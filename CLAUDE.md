@@ -222,7 +222,7 @@ them to the source. Uses `begin/endFilterChange` on Qt 6.10+ (`invalidateRowsFil
 deprecated there) and `invalidateRowsFilter` before.
 
 **`PopupWindow`** ([src/PopupWindow.cpp](src/PopupWindow.cpp))
-Frameless, always-on-top `Qt::Tool` window (400×520, wider only when a big font needs
+Frameless, always-on-top `Qt::Tool` window (400×520, wider only when a big system font needs
 it (`fitWidth`), rounded, painted in `paintEvent`). Holds a
 clear button, a row of filter chips (checkable `QPushButton`s in a `QButtonGroup`, never
 focused), a `QListView` over `HistoryFilterModel` in a `QStackedWidget` with an empty-state label
@@ -240,6 +240,11 @@ empty-state label is filtered too, or keys would do nothing while a filter is em
 - `showPopup` always resets the filter to All, so card numbers match Ctrl+Alt+N.
 - It emits `pasteRequested`, `pinToggleRequested`, `removeRequested`, `clearRequested(filter)`
   and never touches the store itself.
+- `setTextFont()` is for the copied text, so only the list gets it (and the delegate keeps the info
+  line at its usual size). The controls keep the system font: with a 20 pt setting they left room for
+  two items. Both fonts are in the style sheet, which a styled widget needs; `event()` rebuilds it and
+  refits the buttons when the system font changes (`ApplicationFontChange` never reaches
+  `changeEvent()`).
 - A mouse move repaints only the cards whose hover state changed, and every model reset
   clears the delegate's caches (`ItemDelegate::clearCache`).
 - `activateRow` hides the popup **before** emitting `pasteRequested`, so focus returns to the
@@ -308,8 +313,8 @@ delete history by accident, because lowering a limit prunes the store for good:
   goes back, as nobody expects "Cancel" to delete history.
 
 It shows the look it sets: `setTextFont()` and `setOpacity()` get the same values as the popup's.
-The font is used only by `CardExample`, sample cards painted by the popup's `ItemDelegate` in a box
-of fixed height. Don't set it on the window: the window would outgrow small screens, and the font
+The font is used only by `CardExample`, one sample card painted by the popup's `ItemDelegate`, of
+fixed height. Don't set it on the window: the window would outgrow small screens, and the font
 size arrows would move away from the pointer. The opacity is the window's own background.
 Colours come from `paletteFor(Theme::colors())`; `applyTheme()` sweeps the new ones in with
 `ThemeWipe` when the window is visible (its picture of the old theme is taken with the old palette
@@ -444,8 +449,8 @@ running, so the scripts can race it.
 | `paste/auto` | `true` | `false` = only put the item on the clipboard. Accepts true/false, 1/0, yes/no, on/off; anything else counts as off |
 | `paste/keys` | `ctrl+v` | `ctrl+v`, `ctrl+shift+v` (terminals) or `shift+insert`; anything else falls back to `ctrl+v` |
 | `appearance/opacity` | `100` | popup background opacity in percent; moved into 90–100 (`Theme::clampOpacity`; GNOME doesn't blur behind X11 windows, so lower leaves text on the background under a contrast of 4.5). Cards stay opaque. Not a number: reported, opaque |
-| `appearance/fontFamily` | empty | popup font; empty = the app's default (system) font. A family that isn't installed (`QFontDatabase::hasFamily()`) is reported and ignored |
-| `appearance/fontSize` | `0` | popup font size in points, moved into 8–20 (`Theme::font`); `0` or less = the default size. Not a number: reported, default size |
+| `appearance/fontFamily` | empty | font of the copied text (the popup's list; its controls keep the system font); empty = the app's default (system) font. A family that isn't installed (`QFontDatabase::hasFamily()`) is reported and ignored |
+| `appearance/fontSize` | `0` | size of the copied text in points, moved into 8–20 (`Theme::font`); `0` or less = the default size. Not a number: reported, default size |
 | `appearance/theme` | `dark` | `dark`, `light` or `system` (follows GNOME's Appearance setting while running); anything else is reported and means dark |
 
 A new setting should be read in `applyLook()` (or, if applying it can delete something, in its own

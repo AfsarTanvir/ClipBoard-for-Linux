@@ -6,8 +6,10 @@
 
 #include <QApplication>
 #include <QListView>
+#include <QMap>
 #include <QPainter>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
@@ -35,9 +37,11 @@ private slots:
         HistoryStore store(dir.filePath(QStringLiteral("history.db")));
         QVERIFY(store.open());
         HistoryModel model(&store);
-        PopupWindow popup(&model);
+        const QFont system = QApplication::font();
+        const auto restore = qScopeGuard([&system] { QApplication::setFont(system); });
         for (int size = Theme::MinFontSize; size <= Theme::MaxFontSize; ++size) {
-            popup.setTextFont(Theme::font(QApplication::font(), family, size));
+            QApplication::setFont(Theme::font(system, family, size));
+            PopupWindow popup(&model);
             popup.showPopup();
             QCoreApplication::processEvents();
             for (const QPushButton *b : popup.findChildren<QPushButton *>()) {
@@ -46,22 +50,76 @@ private slots:
                 QVERIFY2(popup.rect().contains(shown), where.constData());
                 QVERIFY2(b->width() >= b->sizeHint().width(), where.constData());
             }
-            popup.hide();
         }
     }
 
-    void isWiderOnlyForBigFonts()
+    void isWiderOnlyForBigSystemFonts()
     {
         HistoryStore store(QString{});
         HistoryModel model(&store);
+        const QSize usual(400, 520);
+        QCOMPARE(PopupWindow(&model).size(), usual);
+        const QFont system = QApplication::font();
+        const auto restore = qScopeGuard([&system] { QApplication::setFont(system); });
+        QApplication::setFont(Theme::font(system, QString(), Theme::MaxFontSize));
+        const QSize big = PopupWindow(&model).size();
+        QVERIFY(big.width() > usual.width());
+        QCOMPARE(big.height(), usual.height());
+    }
+
+    // Changed in GNOME's settings while the app runs.
+    void refitsWhenTheSystemFontChanges()
+    {
+        HistoryStore store(QString{});
+        HistoryModel model(&store);
+        const QFont system = QApplication::font();
+        const auto restore = qScopeGuard([&system] { QApplication::setFont(system); });
         PopupWindow popup(&model);
+        popup.setTextFont(Theme::font(system, QString(), 12)); // the list isn't compared
+        const QList<QRect> before = layoutOf(popup);
+        const QFont big = Theme::font(system, QString(), Theme::MaxFontSize);
+        QApplication::setFont(big);
+        PopupWindow fresh(&model);
+        fresh.setTextFont(Theme::font(system, QString(), 12));
+        QTRY_COMPARE(layoutOf(popup), layoutOf(fresh));
+        QApplication::setFont(system);
+        QTRY_COMPARE(layoutOf(popup), before);
+    }
+
+    // The setting is for the copied text: the controls stay as they are.
+    void chosenFontChangesOnlyTheCards()
+    {
+        QTemporaryDir dir;
+        HistoryStore store(dir.filePath(QStringLiteral("history.db")));
+        QVERIFY(store.open());
+        store.addText(QStringLiteral("some text"));
+        HistoryModel model(&store);
+        model.reload();
+        PopupWindow popup(&model);
+        popup.showPopup();
+        QCoreApplication::processEvents();
+        auto *list = popup.findChild<QListView *>();
         const QSize size = popup.size();
-        QCOMPARE(size, QSize(400, 520));
-        popup.setTextFont(Theme::font(QApplication::font(), QString(), Theme::MaxFontSize));
-        QVERIFY(popup.width() > size.width());
-        QCOMPARE(popup.height(), size.height());
-        popup.setTextFont(QApplication::font());
+        const int cardHeight = list->visualRect(list->model()->index(0, 0)).height();
+        QMap<QWidget *, QRect> places;
+        QMap<QWidget *, QFont> fonts;
+        for (QWidget *child : popup.findChildren<QWidget *>()) {
+            if (child != list && !list->isAncestorOf(child)) {
+                places.insert(child, child->geometry());
+                fonts.insert(child, child->font());
+            }
+        }
+
+        popup.setTextFont(Theme::font(QApplication::font(), QStringLiteral("DejaVu Serif"), Theme::MaxFontSize));
+        QCoreApplication::processEvents();
+        QCOMPARE(list->font().family(), QStringLiteral("DejaVu Serif"));
+        QCOMPARE(list->font().pointSize(), Theme::MaxFontSize);
+        QVERIFY(list->visualRect(list->model()->index(0, 0)).height() > cardHeight);
         QCOMPARE(popup.size(), size);
+        for (auto it = places.cbegin(); it != places.cend(); ++it) {
+            QCOMPARE(it.key()->geometry(), it.value());
+            QCOMPARE(it.key()->font(), fonts.value(it.key()));
+        }
     }
 
     // setTextFont() does nothing for the font in use, so a new popup must
