@@ -43,7 +43,8 @@
 
 namespace {
 
-constexpr int MaxItemsLimit = 10'000;
+// The popup lays out every card, so more would make it slow to open.
+constexpr int MaxItemsLimit = 1'000;
 constexpr int MaxImagesLimit = 500;
 constexpr int FocusRetryMs = 150;
 

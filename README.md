@@ -158,6 +158,7 @@ file by hand (restart the app afterwards):
 ```ini
 [history]
 maxItems=100         ; unpinned items to keep (minimum 1; not a number: all kept)
+                     ; the window offers up to 1000: far more make the popup slow to open
 maxImages=25         ; unpinned images to keep, also counted in maxItems
                      ; (0 = don't save images; not a number: none saved, none deleted)
 

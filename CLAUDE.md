@@ -244,6 +244,8 @@ empty-state label is filtered too, or keys would do nothing while a filter is em
 - `showPopup` always resets the filter to All, so card numbers match Ctrl+Alt+N.
 - It emits `pasteRequested`, `pinToggleRequested`, `removeRequested`, `clearRequested(filter)`
   and never touches the store itself.
+- While hidden, `setTextFont()` only remembers the font for `showPopup`: laying out a long history on
+  every font size step froze the app. For the same reason the settings window offers at most 1000 items.
 - `setTextFont()` is for the copied text, so only the list gets it (and the delegate keeps the info
   line at its usual size). The controls keep the system font: with a 20 pt setting they left room for
   two items. Both fonts are in the style sheet, which a styled widget needs; `event()` rebuilds it and

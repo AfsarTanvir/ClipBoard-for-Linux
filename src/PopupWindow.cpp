@@ -305,6 +305,16 @@ void PopupWindow::setTextFont(const QFont &font)
     if (font == m_font)
         return;
     m_font = font;
+    // Laying out a long history takes a while: not for every step of the
+    // font size while nobody sees it (see showPopup).
+    m_fontPending = !isVisible();
+    if (!m_fontPending)
+        useTextFont();
+}
+
+void PopupWindow::useTextFont()
+{
+    m_fontPending = false;
     setStyleSheet(popupStyleSheet(m_font));
     // Card heights depend on the font; the delegate caches wrapped text.
     m_delegate->clearCache();
@@ -366,6 +376,8 @@ void PopupWindow::moveToPlace()
 
 void PopupWindow::showPopup()
 {
+    if (m_fontPending)
+        useTextFont();
     // Already open: leave it where it is, the user may have dragged it.
     if (!isVisible())
         moveToPlace();
