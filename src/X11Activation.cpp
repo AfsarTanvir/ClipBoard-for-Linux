@@ -16,6 +16,8 @@ void activate(QWidget *window)
     if (!x11 || !window)
         return;
     xcb_connection_t *connection = x11->connection();
+    if (!connection) // the offscreen platform has the interface but no X server
+        return;
 
     static const xcb_atom_t activeWindowAtom = [connection] {
         constexpr char name[] = "_NET_ACTIVE_WINDOW";

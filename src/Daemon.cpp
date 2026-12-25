@@ -21,10 +21,13 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <utility>
 
 namespace {
 
 constexpr int DefaultMaxItems = 100;
+// Settings window edits are saved and applied this long after the last one.
+constexpr int SaveDelayMs = 80;
 
 // Where a setting is looked up; the first file that has the key decides:
 //   ~/.config/clipboard-linux/clipboard-linux.conf      the documented file
@@ -194,7 +197,9 @@ QString fontFamilySetting()
     const QString family = value.toStringList().join(QStringLiteral(", ")).trimmed();
     if (family.isEmpty())
         return {};
-    if (!QFontDatabase::families().contains(family, Qt::CaseInsensitive)) {
+    // Not families(): that lists a font from several foundries only as
+    // "Name [Foundry]", and hasFamily() knows the plain name too.
+    if (!QFontDatabase::hasFamily(family)) {
         qWarning("Daemon: font family \"%s\" is not installed; using the system font",
                  qPrintable(family));
         return {};
@@ -233,11 +238,8 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
 {
     // Connected once; it only counts while the theme follows the system.
     connect(&m_colorScheme, &SystemColorScheme::changed, this, [this](bool dark) {
-        if (!m_followSystem)
-            return;
-        Theme::setDark(dark);
-        m_popup.applyTheme();
-        m_settingsWindow.applyTheme();
+        if (m_followSystem)
+            setDark(dark);
     });
     applyLook();
 
@@ -251,9 +253,15 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     connect(&m_popup, &PopupWindow::removeRequested, &m_store, &HistoryStore::remove);
     connect(&m_popup, &PopupWindow::clearRequested, this, &Daemon::clear);
     connect(&m_popup, &PopupWindow::settingsRequested, this, &Daemon::ShowSettings);
+    connect(&m_popup, &PopupWindow::systemFontChanged, this, &Daemon::applyFont);
 
-    connect(&m_settingsWindow, &SettingsWindow::changed, this, &Daemon::writeSetting);
-    connect(&m_settingsWindow, &SettingsWindow::resetRequested, this, &Daemon::resetSettings);
+    m_saveTimer.setSingleShot(true);
+    m_saveTimer.setInterval(SaveDelayMs);
+    connect(&m_saveTimer, &QTimer::timeout, this, &Daemon::saveSettings);
+    connect(&m_settingsWindow, &SettingsWindow::changed, this, &Daemon::changeSetting);
+    connect(&m_settingsWindow, &SettingsWindow::resetRequested, this, &Daemon::requestReset);
+    connect(&m_settingsWindow, &SettingsWindow::resetConfirmed, this, &Daemon::resetSettings);
+    connect(&m_settingsWindow, &SettingsWindow::resetDeclined, this, &Daemon::declineReset);
 }
 
 bool Daemon::start()
@@ -310,6 +318,7 @@ void Daemon::ClearAll()
 
 void Daemon::Quit()
 {
+    saveSettings();
     QCoreApplication::quit();
 }
 
@@ -421,6 +430,15 @@ void Daemon::setUpShortcutsOnce()
         qWarning("Daemon: could not run %s to add the GNOME shortcuts", qPrintable(script));
 }
 
+void Daemon::setDark(bool dark)
+{
+    if (Theme::isDark() == dark)
+        return;
+    Theme::setDark(dark);
+    m_popup.applyTheme();
+    m_settingsWindow.applyTheme();
+}
+
 void Daemon::applyLook()
 {
     m_autoPaste = autoPasteSetting();
@@ -430,27 +448,47 @@ void Daemon::applyLook()
     const Theme::Mode mode = themeSetting();
     m_followSystem = mode == Theme::Mode::System;
     if (m_followSystem) {
-        // Dark (the look the app always had) until the portal answers, or
-        // for good if there is no portal.
+        // Until the portal answers, or for good if there is no portal, the
+        // theme stays as it is (dark at the start). Going dark meanwhile
+        // would flash when switching from light on a light desktop.
         m_colorScheme.start();
-        Theme::setDark(m_colorScheme.isDark().value_or(true));
+        setDark(m_colorScheme.isDark().value_or(Theme::isDark()));
     } else {
-        Theme::setDark(mode == Theme::Mode::Dark);
+        setDark(mode == Theme::Mode::Dark);
     }
-    m_popup.applyTheme();
-    m_settingsWindow.applyTheme();
-    m_popup.setOpacity(opacitySetting());
-    m_popup.setTextFont(Theme::font(QApplication::font(), fontFamilySetting(), fontSizeSetting()));
+    const int opacity = opacitySetting();
+    m_popup.setOpacity(opacity);
+    m_settingsWindow.setOpacity(opacity);
+    applyFont();
 }
 
-void Daemon::applySettings()
+// Also when the system font changes: the settings may leave the family or
+// the size to it.
+void Daemon::applyFont()
 {
-    // The store is open by now (the window can't be shown before start()).
-    m_store.setMaxUnpinned(maxItemsSetting());
-    const int maxImages = maxImagesSetting();
-    m_store.setMaxImages(maxImages < 0 ? std::numeric_limits<int>::max() : maxImages);
-    m_watcher.setImagesEnabled(maxImages > 0);
-    applyLook();
+    const QFont font = Theme::font(QApplication::font(), fontFamilySetting(), fontSizeSetting());
+    m_popup.setTextFont(font);
+    m_settingsWindow.setTextFont(font);
+}
+
+// The history limits are applied only when they are what was edited: applying
+// them deletes items, and the file may hold a limit the user changed by hand
+// for the next start. The store is open by now (the window can't be shown
+// before start()).
+void Daemon::applyMaxItems()
+{
+    const int maxItems = maxItemsSetting();
+    if (maxItems != m_store.maxUnpinned())
+        m_store.setMaxUnpinned(maxItems);
+}
+
+void Daemon::applyMaxImages()
+{
+    const int setting = maxImagesSetting();
+    const int maxImages = setting < 0 ? std::numeric_limits<int>::max() : setting;
+    if (maxImages != m_store.maxImages())
+        m_store.setMaxImages(maxImages);
+    m_watcher.setImagesEnabled(setting > 0);
 }
 
 AppSettings Daemon::currentSettings() const
@@ -471,15 +509,65 @@ AppSettings Daemon::currentSettings() const
     return values;
 }
 
-// Written to the documented file, which lookup() reads first.
-void Daemon::writeSetting(const QString &key, const QVariant &value)
+// A slider sends many steps a second: save and apply once they pause.
+void Daemon::changeSetting(const QString &key, const QVariant &value)
 {
+    m_unsaved.insert(key, value);
+    m_saveTimer.start();
+}
+
+// Written to the documented file, which lookup() reads first, then read back
+// through the usual checks.
+void Daemon::saveSettings()
+{
+    m_saveTimer.stop();
+    if (m_unsaved.isEmpty())
+        return;
+    const QVariantMap edits = std::exchange(m_unsaved, {});
+
     QSettings settings;
-    settings.setValue(key, value);
+    for (auto it = edits.cbegin(); it != edits.cend(); ++it)
+        settings.setValue(it.key(), it.value());
     settings.sync();
     if (settings.status() != QSettings::NoError)
-        qWarning("Daemon: could not save %s to %s", qPrintable(key), qPrintable(settings.fileName()));
-    applySettings();
+        qWarning("Daemon: could not save the settings to %s", qPrintable(settings.fileName()));
+
+    // Images first, as in HistoryStore::prune(): the other way round, text is
+    // deleted to make room for images that go next anyway.
+    if (edits.contains(QStringLiteral("history/maxImages")))
+        applyMaxImages();
+    if (edits.contains(QStringLiteral("history/maxItems")))
+        applyMaxItems();
+    applyLook();
+}
+
+// Asks first if the default limits are lower than the ones in use, as that
+// deletes history. The store knows those; the window may show others (a limit
+// in the file that isn't a number, or changed by hand for the next start).
+void Daemon::requestReset()
+{
+    // A limit not saved yet waits for the answer, apart from the other edits:
+    // saving those meanwhile (ShowSettings, Quit) must not delete anything.
+    for (const QString &key : {QStringLiteral("history/maxItems"), QStringLiteral("history/maxImages")}) {
+        if (m_unsaved.contains(key))
+            m_heldLimits.insert(key, m_unsaved.take(key));
+    }
+    saveSettings();
+    const AppSettings defaults;
+    if (m_store.maxUnpinned() > defaults.maxItems || m_store.maxImages() > defaults.maxImages)
+        m_settingsWindow.askReset();
+    else
+        resetSettings();
+}
+
+// Everything stays as it was before the click on "Reset to default". A limit
+// typed but not entered goes back to the one in use: after "Cancel" nobody
+// expects a lower one to delete history.
+void Daemon::declineReset()
+{
+    m_unsaved.insert(std::exchange(m_heldLimits, {}));
+    saveSettings();
+    m_settingsWindow.setValues(currentSettings());
 }
 
 // Writes the defaults rather than removing the keys: a removed key would
@@ -487,25 +575,25 @@ void Daemon::writeSetting(const QString &key, const QVariant &value)
 void Daemon::resetSettings()
 {
     const AppSettings defaults;
-    QSettings settings;
-    settings.setValue(QStringLiteral("history/maxItems"), defaults.maxItems);
-    settings.setValue(QStringLiteral("history/maxImages"), defaults.maxImages);
-    settings.setValue(QStringLiteral("paste/auto"), defaults.autoPaste ? QStringLiteral("true") : QStringLiteral("false"));
-    settings.setValue(QStringLiteral("paste/keys"), defaults.pasteKeys);
-    settings.setValue(QStringLiteral("appearance/theme"), defaults.theme);
-    settings.setValue(QStringLiteral("appearance/opacity"), defaults.opacity);
-    settings.setValue(QStringLiteral("appearance/fontFamily"), defaults.fontFamily);
-    settings.setValue(QStringLiteral("appearance/fontSize"), defaults.fontSize);
-    settings.sync();
-    if (settings.status() != QSettings::NoError)
-        qWarning("Daemon: could not save the default settings to %s", qPrintable(settings.fileName()));
-    applySettings();
+    m_heldLimits.clear();
+    m_unsaved = {
+        {QStringLiteral("history/maxItems"), defaults.maxItems},
+        {QStringLiteral("history/maxImages"), defaults.maxImages},
+        {QStringLiteral("paste/auto"), defaults.autoPaste ? QStringLiteral("true") : QStringLiteral("false")},
+        {QStringLiteral("paste/keys"), defaults.pasteKeys},
+        {QStringLiteral("appearance/theme"), defaults.theme},
+        {QStringLiteral("appearance/opacity"), defaults.opacity},
+        {QStringLiteral("appearance/fontFamily"), defaults.fontFamily},
+        {QStringLiteral("appearance/fontSize"), defaults.fontSize},
+    };
+    saveSettings();
     m_settingsWindow.setValues(currentSettings());
 }
 
 void Daemon::ShowSettings()
 {
     m_popup.hide();
+    saveSettings(); // or the window would show the values before the last edit
     m_settingsWindow.setValues(currentSettings());
     m_settingsWindow.present();
 }

@@ -142,16 +142,19 @@ int main(int argc, char *argv[])
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
         qputenv("QT_QPA_PLATFORM", "xcb");
 
+    // GNOME shows the settings window under our app-grid entry, not under
+    // whatever app launched us (a terminal passes its own desktop file on).
+    // Set before QApplication exists: it registers the name with the desktop
+    // portal, which refuses a second one.
+    QGuiApplication::setDesktopFileName(QStringLiteral("clipboard-linux-settings"));
+    qunsetenv("GIO_LAUNCHED_DESKTOP_FILE");
+    qunsetenv("GIO_LAUNCHED_DESKTOP_FILE_PID");
+
     QApplication app(argc, argv);
     setAppInfo();
 
     // The app lives in the background; hiding the popup must not quit it.
     QApplication::setQuitOnLastWindowClosed(false);
-    // GNOME shows the settings window under our app-grid entry, not under
-    // whatever app launched us (a terminal passes its own desktop file on).
-    QGuiApplication::setDesktopFileName(QStringLiteral("clipboard-linux-settings"));
-    qunsetenv("GIO_LAUNCHED_DESKTOP_FILE");
-    qunsetenv("GIO_LAUNCHED_DESKTOP_FILE_PID");
 
     // ~/.local/share/clipboard-linux/history.db
     const QString dbPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)

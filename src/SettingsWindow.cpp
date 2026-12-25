@@ -1,26 +1,42 @@
 #include "SettingsWindow.h"
 
+#include "HistoryModel.h"
+#include "ItemDelegate.h"
 #include "Theme.h"
 #include "X11Activation.h"
 
+#include <QAbstractItemView>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialogButtonBox>
 #include <QEvent>
+#include <QFocusEvent>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
 #include <QPixmap>
 #include <QPolygonF>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QRegularExpression>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSpinBox>
+#include <QStandardItemModel>
+#include <QStyle>
+#include <QStyleOptionViewItem>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
@@ -47,6 +63,36 @@ void selectData(QComboBox *box, const QString &value)
 }
 
 constexpr int WipeMs = 450;
+constexpr int MaxVisibleFonts = 14;
+constexpr int MinWindowWidth = 400; // the popup's, so the example wraps text like it
+constexpr int TitleBarHeight = 48; // left free on small screens
+constexpr int ExampleRadius = 6;
+constexpr qreal TallLineHeight = 1.5; // of the font size
+
+// Fonts worth offering for clipboard text: Latin ones, without Noto's one
+// font per script (Noto Sans Adlam, Noto Sans Batak...), emoji and symbols.
+// A font from several foundries is only listed as "Nimbus Sans [URW]",
+// "Nimbus Sans [UKWN]"...; it is offered once, by its plain name.
+QStringList readableFamilies()
+{
+    static const QRegularExpression notoScript(
+        QStringLiteral(R"(^Noto (Sans|Serif|Kufi|Naskh|Nastaliq|Looped|Rashi|Music|Color|Znamenny)\b(?! ?(Mono|Display)?$))"));
+    static const QRegularExpression foundry(QStringLiteral(R"( \[[^\]]*\]$)"));
+    static const QRegularExpression symbols(
+        QStringLiteral(R"(Emoji|Symbol|Dingbat|Wingding|Webding|Math|Icons?\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    QStringList result;
+    for (QString family : QFontDatabase::families(QFontDatabase::Latin)) {
+        if (QFontDatabase::isPrivateFamily(family))
+            continue;
+        family.remove(foundry);
+        if (notoScript.match(family).hasMatch() || symbols.match(family).hasMatch())
+            continue;
+        result << family;
+    }
+    result.removeDuplicates();
+    return result;
+}
 
 QPalette paletteFor(const Theme::Palette &c)
 {
@@ -77,6 +123,31 @@ QPalette paletteFor(const Theme::Palette &c)
         p.setColor(QPalette::Disabled, role, c.textDim);
     return p;
 }
+
+// Fusion, with sliders that follow a click and drop-downs as plain lists.
+// Fusion shows them as menus, which take their colours from the desktop's menu
+// palette (dark lists in a light window) and cover the screen when they are
+// long.
+class WindowStyle : public QProxyStyle
+{
+public:
+    WindowStyle()
+        : QProxyStyle(QStringLiteral("Fusion"))
+    {
+    }
+
+    int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget,
+                  QStyleHintReturn *returnData) const override
+    {
+        if (hint == SH_ComboBox_Popup)
+            return 0;
+        // A click on a slider goes where it was clicked, and can be dragged on
+        // from there. Otherwise it moves a page, which here is the whole range.
+        if (hint == SH_Slider_AbsoluteSetButtons)
+            return Qt::LeftButton;
+        return QProxyStyle::styleHint(hint, option, widget, returnData);
+    }
+};
 
 } // namespace
 
@@ -125,6 +196,8 @@ protected:
         QPainterPath clip;
         clip.addPolygon(oldPart);
         painter.setClipPath(clip);
+        // Replace, not blend: the window may be translucent.
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
         painter.drawPixmap(0, 0, m_old);
     }
 
@@ -133,10 +206,75 @@ private:
     QVariantAnimation m_animation;
 };
 
+// One clipboard card in the chosen font, painted by the popup's own delegate.
+// Its height never changes: the biggest size fits, smaller text is centred.
+class CardExample : public QWidget
+{
+public:
+    explicit CardExample(QWidget *parent = nullptr)
+        : QWidget(parent)
+    {
+        setObjectName(QStringLiteral("example"));
+        setAccessibleName(QStringLiteral("Example"));
+        auto *item = new QStandardItem;
+        item->setData(QStringLiteral("Copied text"), HistoryModel::TextRole);
+        // In the future, so the card always says "Just now".
+        item->setData(QDateTime(QDate(9999, 1, 1), QTime(0, 0)).toMSecsSinceEpoch(),
+                      HistoryModel::CreatedAtRole);
+        m_items.appendRow(item);
+        fitHeight();
+    }
+
+    void fitHeight()
+    {
+        // The biggest size, or the system's if that is even bigger, with room
+        // for fonts that have taller lines than the system font.
+        QFont biggest = Theme::font(QApplication::font(), QString(), Theme::MaxFontSize);
+        if (QFontInfo(QApplication::font()).pixelSize() > QFontInfo(biggest).pixelSize())
+            biggest = QApplication::font();
+        const int tallLine = qRound(TallLineHeight * QFontInfo(biggest).pixelSize());
+        setFixedHeight(cardHeight(biggest, MinWindowWidth)
+                       + qMax(0, tallLine - QFontMetrics(biggest).lineSpacing()));
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QPainterPath frame;
+        frame.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), ExampleRadius, ExampleRadius);
+        painter.fillPath(frame, Theme::colors().card);
+        // The delegate's card has the same colour, so its edges don't show.
+        QStyleOptionViewItem option;
+        option.font = font();
+        const int height = cardHeight(option.font, width());
+        option.rect = QRect(0, qMax(0, (this->height() - height) / 2), width(), height);
+        painter.setClipPath(frame);
+        m_delegate.paint(&painter, option, m_items.index(0, 0));
+        painter.setClipping(false);
+        painter.setPen(Theme::colors().border);
+        painter.drawPath(frame);
+    }
+
+private:
+    int cardHeight(const QFont &font, int width) const
+    {
+        QStyleOptionViewItem option;
+        option.font = font;
+        option.rect = QRect(0, 0, width, 0);
+        return m_delegate.sizeHint(option, m_items.index(0, 0)).height();
+    }
+
+    QStandardItemModel m_items;
+    ItemDelegate m_delegate;
+};
+
 SettingsWindow::SettingsWindow(QWidget *parent)
     : QWidget(parent, Qt::Window)
 {
     setWindowTitle(QStringLiteral("Clipboard Settings"));
+    setAttribute(Qt::WA_TranslucentBackground); // see paintEvent
 
     // History. The spin boxes report a value only when it is finished (Enter,
     // leaving the box, the arrows): typing 50 must not first prune to 5.
@@ -176,15 +314,17 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     m_theme->addItem(QStringLiteral("Follow the system"), QStringLiteral("system"));
     m_opacity = new QSlider(Qt::Horizontal);
     m_opacity->setRange(Theme::MinOpacity, Theme::MaxOpacity);
+    m_opacity->setPageStep(2); // Page Up / Page Down
     m_opacityLabel = new QLabel(percent(Theme::MaxOpacity));
-    m_opacityLabel->setMinimumWidth(m_opacityLabel->fontMetrics().horizontalAdvance(percent(100)) + 4);
     auto *opacityRow = new QHBoxLayout;
     opacityRow->addWidget(m_opacity, 1);
     opacityRow->addWidget(m_opacityLabel);
     m_fontFamily = new QComboBox;
     m_fontFamily->addItem(QStringLiteral("System font"), QString());
-    for (const QString &family : QFontDatabase::families())
+    m_fontFamily->insertSeparator(1);
+    for (const QString &family : readableFamilies())
         m_fontFamily->addItem(family, family);
+    m_fontFamily->setMaxVisibleItems(MaxVisibleFonts);
     m_fontSize = new QSpinBox;
     m_fontSize->setRange(SystemFontSizeSlot, Theme::MaxFontSize);
     m_fontSize->setSpecialValueText(QStringLiteral("System size"));
@@ -194,42 +334,71 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     appearance->addRow(QStringLiteral("Background opacity"), opacityRow);
     appearance->addRow(QStringLiteral("Font"), m_fontFamily);
     appearance->addRow(QStringLiteral("Font size"), m_fontSize);
+    m_example = new CardExample;
+    appearance->addRow(m_example);
     auto *appearanceBox = new QGroupBox(QStringLiteral("Appearance"));
     appearanceBox->setLayout(appearance);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::RestoreDefaults | QDialogButtonBox::Close);
-    buttons->button(QDialogButtonBox::RestoreDefaults)->setText(QStringLiteral("Reset to default"));
-    connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this,
+    m_reset = buttons->button(QDialogButtonBox::RestoreDefaults);
+    m_reset->setText(QStringLiteral("Reset to default"));
+    connect(m_reset, &QPushButton::clicked, this,
             &SettingsWindow::resetRequested);
+    m_close = buttons->button(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::rejected, this, &QWidget::hide);
 
+    // Scrolls on a screen too small for it (see fitToScreen); the buttons
+    // always show.
+    auto *content = new QWidget;
+    auto *contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->addWidget(historyBox);
+    contentLayout->addWidget(pastingBox);
+    contentLayout->addWidget(appearanceBox);
+    contentLayout->addStretch();
+    m_scroll = new QScrollArea;
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setFocusPolicy(Qt::NoFocus);
+    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->setWidgetResizable(true);
+    m_scroll->setWidget(content);
+    // The window paints the background, which may be translucent.
+    m_scroll->viewport()->setAutoFillBackground(false);
+    content->setAutoFillBackground(false);
     auto *layout = new QVBoxLayout(this);
-    layout->addWidget(historyBox);
-    layout->addWidget(pastingBox);
-    layout->addWidget(appearanceBox);
-    layout->addStretch();
+    layout->addWidget(m_scroll, 1);
     layout->addWidget(buttons);
 
     // Lowering a limit deletes history, so it is saved only once the edit is
-    // done (Enter or leaving the box), not on every arrow press or wheel step.
-    connect(m_maxItems, &QSpinBox::editingFinished, this, [this] {
-        if (m_maxItems->value() != m_savedMaxItems) {
-            m_savedMaxItems = m_maxItems->value();
-            emit changed(QStringLiteral("history/maxItems"), m_savedMaxItems);
-        }
-    });
-    connect(m_maxImages, &QSpinBox::editingFinished, this, [this] {
-        if (m_maxImages->value() != m_savedMaxImages) {
-            m_savedMaxImages = m_maxImages->value();
-            emit changed(QStringLiteral("history/maxImages"), m_savedMaxImages);
-        }
-    });
-    // Scrolling the window over a box must not change it.
+    // done (Enter or leaving the box), not on every arrow press. On "Reset to
+    // default" it waits: a reset replaces it, moving on without one saves it
+    // (see eventFilter).
     for (QSpinBox *box : {m_maxItems, m_maxImages}) {
-        box->setFocusPolicy(Qt::StrongFocus);
-        box->installEventFilter(this);
+        connect(box, &QSpinBox::editingFinished, this, [this] {
+            if (focusWidget() != m_reset)
+                reportLimits();
+        });
+    }
+    m_reset->installEventFilter(this);
+    for (QWidget *control : std::initializer_list<QWidget *>{m_maxItems, m_maxImages, m_autoPaste, m_pasteKeys,
+                                                             m_theme, m_opacity, m_fontFamily, m_fontSize}) {
+        control->setFocusPolicy(Qt::StrongFocus); // not by the wheel
+        control->installEventFilter(this);
     }
 
+    // One style for the whole window: the desktop's style ignores parts of the
+    // palette (the system's highlight in lists), so the theme wouldn't hold.
+    // Combo box pop-ups are created on first use; view() makes them now so
+    // they get the style too.
+    for (QComboBox *box : findChildren<QComboBox *>())
+        box->view();
+    m_style = new WindowStyle;
+    m_style->setParent(this);
+    setStyle(m_style);
+    for (QWidget *child : findChildren<QWidget *>())
+        child->setStyle(m_style);
+
+    fitToFont();
     m_wipe = new ThemeWipe(this);
     applyTheme();
     connect(m_autoPaste, &QCheckBox::toggled, this, [this](bool on) {
@@ -260,7 +429,11 @@ void SettingsWindow::setValues(const AppSettings &values)
         QSignalBlocker(m_pasteKeys),  QSignalBlocker(m_theme),     QSignalBlocker(m_opacity),
         QSignalBlocker(m_fontFamily), QSignalBlocker(m_fontSize),
     };
+    // The settings file may hold more than the window offers. Showing less
+    // than the real limit would make the next small edit delete history.
+    m_maxItems->setMaximum(qMax(MaxItemsLimit, values.maxItems));
     m_maxItems->setValue(values.maxItems);
+    m_maxImages->setMaximum(qMax(MaxImagesLimit, values.maxImages));
     m_maxImages->setValue(values.maxImages);
     m_savedMaxItems = m_maxItems->value();
     m_savedMaxImages = m_maxImages->value();
@@ -269,6 +442,11 @@ void SettingsWindow::setValues(const AppSettings &values)
     selectData(m_theme, values.theme);
     m_opacity->setValue(values.opacity);
     m_opacityLabel->setText(percent(m_opacity->value()));
+    // The file may name an installed font that isn't offered: list it too,
+    // so the box shows the font in use and "System font" is a real change.
+    if (!values.fontFamily.isEmpty()
+        && m_fontFamily->findData(values.fontFamily, Qt::UserRole, Qt::MatchFixedString) < 0)
+        m_fontFamily->addItem(values.fontFamily, values.fontFamily);
     selectData(m_fontFamily, values.fontFamily);
     m_fontSize->setValue(values.fontSize > 0 ? values.fontSize : SystemFontSizeSlot);
 }
@@ -280,26 +458,176 @@ void SettingsWindow::applyTheme()
         return;
     // Sweep only when the change can be seen; a hidden window just switches.
     const bool animate = isVisible() && !size().isEmpty();
-    const QPixmap old = animate ? grab() : QPixmap();
+    QPixmap old;
+    if (animate) {
+        // The background and the example paint with Theme::colors(), which
+        // are the new ones already.
+        const bool dark = Theme::isDark();
+        Theme::setDark(!dark);
+        old = grab();
+        Theme::setDark(dark);
+    }
     setPalette(next);
     if (animate)
         m_wipe->start(old);
 }
 
+void SettingsWindow::setTextFont(const QFont &font)
+{
+    m_example->setFont(font);
+}
+
+void SettingsWindow::setOpacity(int percent)
+{
+    m_opacityPercent = Theme::clampOpacity(percent);
+    update();
+}
+
+void SettingsWindow::fitToFont()
+{
+    // As wide as its longest text, so the slider doesn't move with it.
+    m_opacityLabel->setMinimumWidth(
+        m_opacityLabel->fontMetrics().horizontalAdvance(percent(Theme::MaxOpacity)) + 4);
+    m_example->fitHeight();
+}
+
+// Shows everything if the screen has the room. Qt opens windows at most two
+// thirds of the screen high, and the layout's own minimum leaves out wrapped
+// lines, so it is set here.
+void SettingsWindow::fitToScreen()
+{
+    QWidget *content = m_scroll->widget();
+    const QMargins margins = layout()->contentsMargins();
+    const int sides = margins.left() + margins.right();
+    const int buttons = m_close->parentWidget()->sizeHint().height();
+    const int around = margins.top() + layout()->spacing() + buttons + margins.bottom();
+    const int available = screen()->availableGeometry().height() - TitleBarHeight;
+
+    // Layouts pass a changed size on later; it is needed now.
+    for (QGroupBox *box : content->findChildren<QGroupBox *>()) {
+        box->layout()->activate();
+        box->updateGeometry();
+    }
+    content->layout()->activate();
+
+    int width = qMax(MinWindowWidth, content->minimumSizeHint().width() + sides);
+    width = qMax(width, m_close->parentWidget()->minimumSizeHint().width() + sides);
+    int height = content->layout()->totalHeightForWidth(width - sides) + around;
+    const bool scrolls = height > available;
+    // Not "as needed" otherwise: it would show for a moment while opening.
+    m_scroll->setVerticalScrollBarPolicy(scrolls ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+    if (scrolls) {
+        height = available;
+        width += m_scroll->verticalScrollBar()->sizeHint().width();
+    }
+    setMinimumSize(width, height);
+    // It may have been bigger, on a bigger screen.
+    if (this->height() > available)
+        resize(this->width(), available);
+}
+
+bool SettingsWindow::event(QEvent *event)
+{
+    // The system font changed. Later, once the controls have it too.
+    if (event->type() == QEvent::ApplicationFontChange) {
+        QTimer::singleShot(0, this, [this] {
+            fitToFont();
+            fitToScreen();
+            resize(minimumSize());
+            // It grew downwards: keep the buttons on the screen.
+            const int below = geometry().bottom() - screen()->availableGeometry().bottom();
+            if (isVisible() && below > 0)
+                move(x(), y() - below);
+        });
+    }
+    return QWidget::event(event);
+}
+
+void SettingsWindow::reportLimits()
+{
+    const auto report = [this](const QSpinBox *box, int *saved, const QString &key) {
+        if (box->value() == *saved)
+            return;
+        *saved = box->value();
+        emit changed(key, *saved);
+    };
+    report(m_maxItems, &m_savedMaxItems, QStringLiteral("history/maxItems"));
+    report(m_maxImages, &m_savedMaxImages, QStringLiteral("history/maxImages"));
+}
+
+void SettingsWindow::paintEvent(QPaintEvent *)
+{
+    QColor background = Theme::colors().window;
+    background.setAlphaF(m_opacityPercent / 100.0);
+    QPainter painter(this);
+    painter.fillRect(rect(), background);
+}
+
 bool SettingsWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    if (event->type() == QEvent::Wheel) {
-        auto *widget = qobject_cast<QWidget *>(watched);
-        if (widget && !widget->hasFocus()) {
-            event->ignore(); // lets the window have it
+    // "Reset to default" is left without a reset. The question takes the
+    // focus too, but its answer isn't known yet.
+    if (watched == m_reset && event->type() == QEvent::FocusOut && !m_question)
+        reportLimits();
+    if (watched != m_reset) {
+        // The wheel scrolls the form and never changes a value it passes over.
+        // Above all not a history limit, even in the box being edited: closing
+        // the window saves what the boxes show, and that deletes history.
+        if (event->type() == QEvent::Wheel) {
+            event->ignore();
             return true;
+        }
+        // The scroll area only does this for Tab pressed inside it, not on
+        // the buttons below. Not for a click, which would miss a form that
+        // moves, nor when the window gets the focus back.
+        if (event->type() == QEvent::FocusIn) {
+            const Qt::FocusReason reason = static_cast<QFocusEvent *>(event)->reason();
+            if (reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason
+                || reason == Qt::ShortcutFocusReason || reason == Qt::OtherFocusReason)
+                m_scroll->ensureWidgetVisible(static_cast<QWidget *>(watched));
         }
     }
     return QWidget::eventFilter(watched, event);
 }
 
+void SettingsWindow::askReset()
+{
+    const AppSettings defaults;
+    if (m_question)
+        return;
+    auto *question = new QMessageBox(
+        QMessageBox::Warning, QStringLiteral("Reset to default"),
+        QStringLiteral("Reset all settings?"), QMessageBox::Cancel, this);
+    question->setInformativeText(
+        QStringLiteral("This also sets the history limits back to %1 items and %2 images. Older "
+                       "unpinned items above them are deleted and can't be brought back.")
+            .arg(defaults.maxItems)
+            .arg(defaults.maxImages));
+    QPushButton *reset = question->addButton(QStringLiteral("Reset"), QMessageBox::DestructiveRole);
+    question->setDefaultButton(QMessageBox::Cancel);
+    m_question = question;
+    connect(question, &QMessageBox::finished, this, [this, question, reset] {
+        m_question = nullptr;
+        if (question->clickedButton() == reset)
+            emit resetConfirmed();
+        else
+            emit resetDeclined();
+    });
+    // A window of its own, so it doesn't inherit these.
+    question->setPalette(palette());
+    question->setStyle(m_style);
+    for (QWidget *child : question->findChildren<QWidget *>())
+        child->setStyle(m_style);
+    question->setAttribute(Qt::WA_DeleteOnClose);
+    question->open(); // not exec(): the daemon must keep working meanwhile
+}
+
 void SettingsWindow::present()
 {
+    // Not on the first box, a history limit: a stray key must not change it.
+    if (!isVisible())
+        m_close->setFocus();
+    fitToScreen();
     show();
     raise();
     activateWindow();

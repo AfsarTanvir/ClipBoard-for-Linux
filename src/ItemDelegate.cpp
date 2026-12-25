@@ -4,8 +4,10 @@
 #include "Theme.h"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QCursor>
 #include <QDateTime>
+#include <QFontInfo>
 #include <QLocale>
 #include <QPainter>
 #include <QPainterPath>
@@ -66,6 +68,26 @@ QFont scaledFont(const QFont &font, qreal factor)
     else if (font.pixelSize() > 0)
         scaled.setPixelSize(qMax(1, qRound(font.pixelSize() * factor)));
     return scaled;
+}
+
+// The info line is no bigger than with the system font: a big text size is
+// for the copied text, and the room is better used for more of it.
+QFont infoFont(const QFont &font)
+{
+    const QFont info = scaledFont(font, SmallFontScale);
+    const qreal size = QFontInfo(info).pointSizeF();
+    const qreal largest = QFontInfo(QApplication::font()).pointSizeF() * SmallFontScale;
+    return size > largest ? scaledFont(info, largest / size) : info;
+}
+
+// The badge keeps its size, so its digit stops growing with the font once a
+// line of it is as tall as the badge.
+QFont badgeFont(const QFont &font)
+{
+    QFont badge = scaledFont(font, SmallFontScale);
+    badge.setBold(true);
+    const int height = QFontMetrics(badge).height();
+    return height > BadgeSize ? scaledFont(badge, qreal(BadgeSize) / height) : badge;
 }
 
 // The start of the text as shown: leading blank lines skipped (the first
@@ -331,7 +353,7 @@ QSize ItemDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelInd
 {
     const QRect itemRect = layoutRect(qobject_cast<const QAbstractItemView *>(option.widget),
                                       QRect(0, 0, option.rect.width(), 1000));
-    const QFontMetrics infoMetrics(scaledFont(option.font, SmallFontScale));
+    const QFontMetrics infoMetrics(infoFont(option.font));
     const int height = CardPadding + contentHeight(index, option.font, itemRect) + InfoGap
         + infoMetrics.height() + CardPadding;
     // Tall enough for the buttons and the badge, whatever the content.
@@ -372,9 +394,7 @@ void ItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
         QPainterPath badgePath;
         badgePath.addRoundedRect(QRectF(badge), 4, 4);
         painter->fillPath(badgePath, Theme::colors().badge);
-        QFont badgeFont = scaledFont(option.font, SmallFontScale);
-        badgeFont.setBold(true);
-        painter->setFont(badgeFont);
+        painter->setFont(badgeFont(option.font));
         painter->setPen(Theme::colors().textDim);
         painter->drawText(badge, Qt::AlignCenter, QString::number(index.row() + 1));
     }
@@ -424,9 +444,9 @@ void ItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
 
     const QString age = timeAgo(index.data(HistoryModel::CreatedAtRole).toLongLong());
     info = info.isEmpty() ? age : info + QStringLiteral(" · ") + age;
-    const QFont infoFont = scaledFont(option.font, SmallFontScale);
-    const QFontMetrics infoMetrics(infoFont);
-    painter->setFont(infoFont);
+    const QFont smallFont = infoFont(option.font);
+    const QFontMetrics infoMetrics(smallFont);
+    painter->setFont(smallFont);
     painter->setPen(Theme::colors().textDim);
     painter->drawText(left, infoTop + infoMetrics.ascent(),
                       infoMetrics.elidedText(info, Qt::ElideRight, area.full));

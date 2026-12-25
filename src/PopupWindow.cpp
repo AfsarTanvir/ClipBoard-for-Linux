@@ -9,10 +9,14 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QMouseEvent>
+#include <QMoveEvent>
+#include <QWindow>
 #include <QLabel>
 #include <QListView>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScreen>
@@ -20,15 +24,20 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <iterator>
 
 namespace {
 
-constexpr int PopupWidth = 400;
+constexpr int PopupWidth = 400; // wider if a big system font needs it
 constexpr int PopupHeight = 520;
 constexpr int CornerRadius = 10;
 // Second focus request if the window manager had not mapped the popup yet.
 constexpr int FocusRetryMs = 150;
+constexpr int FadeInMs = 140;
+// A popup without the focus that hasn't moved for this long isn't being
+// dragged any more.
+constexpr int UnfocusedMoveMs = 500;
 
 using Filter = HistoryFilterModel::Filter;
 
@@ -71,15 +80,19 @@ QString cssFontSize(const QFont &font, qreal scale)
     return QStringLiteral("%1px").arg(qMax(1, qRound(font.pixelSize() * scale)));
 }
 
-// The font goes in the style sheet: widgets it styles don't take a font set
-// with QWidget::setFont on their parent, so that would reach only some.
-QString popupStyleSheet(const QFont &font)
+// textFont is for the copied text; everything else keeps the system font, or
+// a big size would leave little room for the items. Both go in the style
+// sheet: widgets it styles don't take a font set on their parent or the app.
+QString popupStyleSheet(const QFont &textFont)
 {
-    // Quotes, backslashes and braces would end the value early.
-    QString family = font.family();
-    family.remove(QRegularExpression(QStringLiteral(R"(["\\;{}])")));
+    const QFont font = QGuiApplication::font();
+    const auto familyOf = [](const QFont &source) {
+        // Quotes, backslashes and braces would end the value early.
+        static const QRegularExpression special(QStringLiteral(R"(["\\;{}])"));
+        return source.family().remove(special);
+    };
     return QStringLiteral(R"(
-        * { font-family: "%8"; font-size: %9; }
+        * { font-family: "%11"; font-size: %12; }
         QLabel#title { color: %1; font-weight: 600; font-size: %10; }
         QLabel#hint, QLabel#empty { color: %2; }
         QPushButton#clearAll {
@@ -98,7 +111,10 @@ QString popupStyleSheet(const QFont &font)
         }
         QPushButton#chip:hover { color: %1; background: %3; }
         QPushButton#chip:checked { color: %6; background: %7; border-color: %7; }
-        QListView { background: transparent; border: none; outline: none; }
+        QListView {
+            background: transparent; border: none; outline: none;
+            font-family: "%8"; font-size: %9;
+        }
         QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
         QScrollBar::handle:vertical { background: %4; border-radius: 3px; min-height: 30px; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
@@ -106,8 +122,8 @@ QString popupStyleSheet(const QFont &font)
     )")
         .arg(Theme::colors().text.name(), Theme::colors().textDim.name(), Theme::colors().card.name(),
              Theme::colors().cardSelected.name(), Theme::colors().border.name(), Theme::colors().onAccent.name(),
-             Theme::colors().accent.name(), family, cssFontSize(font, 1),
-             cssFontSize(font, TitleFontScale));
+             Theme::colors().accent.name(), familyOf(textFont), cssFontSize(textFont, 1))
+        .arg(cssFontSize(font, TitleFontScale), familyOf(font), cssFontSize(font, 1));
 }
 
 } // namespace
@@ -122,6 +138,18 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     setFixedSize(PopupWidth, PopupHeight);
     setStyleSheet(popupStyleSheet(m_font));
     m_filterModel->setSourceModel(m_model);
+    m_unfocusedMove = new QTimer(this);
+    m_unfocusedMove->setSingleShot(true);
+    m_unfocusedMove->setInterval(UnfocusedMoveMs);
+    connect(m_unfocusedMove, &QTimer::timeout, this, [this] {
+        if (!isActiveWindow())
+            hide();
+    });
+    m_fadeIn = new QPropertyAnimation(this, "windowOpacity", this);
+    m_fadeIn->setStartValue(0.0);
+    m_fadeIn->setEndValue(1.0);
+    m_fadeIn->setDuration(FadeInMs);
+    m_fadeIn->setEasingCurve(QEasingCurve::OutCubic);
 
     auto *title = new QLabel(QStringLiteral("Clipboard"));
     title->setObjectName(QStringLiteral("title"));
@@ -202,7 +230,7 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     auto *hint = new QLabel(QStringLiteral("Enter paste · P pin · Del remove · ← → filter · Esc close"));
     hint->setObjectName(QStringLiteral("hint"));
     hint->setAlignment(Qt::AlignCenter);
-    hint->setWordWrap(true); // two lines with a big font
+    hint->setWordWrap(true); // two lines with a big system font
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 12, 8, 10);
@@ -219,6 +247,15 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     keepSpace.setRetainSizeWhenHidden(true);
     m_clearAllButton->setSizePolicy(keepSpace);
     fitClearButton();
+    fitWidth();
+
+    // A drag ends with a mouse move (see endDragIfReleased), so moves with no
+    // button held must arrive from everything the popup can be dragged by.
+    // The labels pass them on to their parents.
+    for (QWidget *widget : {static_cast<QWidget *>(this), static_cast<QWidget *>(title),
+                            static_cast<QWidget *>(hint), static_cast<QWidget *>(m_stack),
+                            static_cast<QWidget *>(m_emptyLabel)})
+        widget->setMouseTracking(true);
 
     // Remember the selected row so it survives the model reloading after a
     // pin or delete.
@@ -253,9 +290,10 @@ void PopupWindow::setOpacity(int percent)
 
 void PopupWindow::setTextFont(const QFont &font)
 {
+    if (font == m_font)
+        return;
     m_font = font;
     setStyleSheet(popupStyleSheet(m_font));
-    fitClearButton();
     // Card heights depend on the font; the delegate caches wrapped text.
     m_delegate->clearCache();
     m_list->doItemsLayout();
@@ -263,7 +301,7 @@ void PopupWindow::setTextFont(const QFont &font)
 }
 
 // Measured once the button is in the window and gets the style sheet's
-// padding, and again whenever the font changes.
+// padding, and again when the system font changes.
 void PopupWindow::fitClearButton()
 {
     const QString current = m_clearAllButton->text();
@@ -281,21 +319,56 @@ void PopupWindow::fitClearButton()
     m_clearAllButton->setFixedWidth(clearWidth);
 }
 
+// A big system font makes the header and the chips wider than the popup:
+// widen it to hold them. The height stays, the list just shows fewer cards.
+void PopupWindow::fitWidth()
+{
+    // Buttons that are not polished yet, and sizes the layout remembers, are
+    // still those of the previous font.
+    for (const QPushButton *button : findChildren<QPushButton *>())
+        button->ensurePolished();
+    layout()->invalidate();
+    layout()->activate();
+    setFixedSize(qMax(PopupWidth, layout()->totalMinimumSize().width()), PopupHeight);
+}
+
+// Where the user dragged the popup last, while a screen still shows all of
+// it; otherwise the centre of the primary screen. Under XWayland the cursor
+// position is stale while the pointer is over Wayland windows, so it is not
+// used.
+void PopupWindow::moveToPlace()
+{
+    if (m_movedTo) {
+        const QRect place(*m_movedTo, size());
+        const QList<QScreen *> screens = QGuiApplication::screens();
+        if (std::any_of(screens.begin(), screens.end(), [&place](const QScreen *screen) {
+                return screen->availableGeometry().contains(place);
+            })) {
+            move(place.topLeft());
+            return;
+        }
+    }
+    if (const QScreen *screen = QGuiApplication::primaryScreen())
+        move(screen->availableGeometry().center() - rect().center());
+}
+
 void PopupWindow::showPopup()
 {
-    // Centre on the primary screen. Under XWayland the cursor position is
-    // stale while the pointer is over Wayland windows, so it is not used.
-    if (QScreen *screen = QGuiApplication::primaryScreen()) {
-        const QRect area = screen->availableGeometry();
-        move(area.center() - rect().center());
-    }
+    // Already open: leave it where it is, the user may have dragged it.
+    if (!isVisible())
+        moveToPlace();
 
     // Always open on All, so the numbers on the cards are the ones
     // Ctrl+Alt+1..9 paste.
     setFilter(Filter::All);
 
+    // A short fade in; hiding stays instant, so the paste reaches the
+    // target app without waiting.
+    setWindowOpacity(0.0);
     show();
     raise();
+    m_fadeIn->stop();
+    m_fadeIn->start();
     activateWindow();
     X11Activation::activate(this);
     m_list->setFocus();
@@ -323,9 +396,23 @@ bool PopupWindow::eventFilter(QObject *watched, QEvent *event)
 
     if (watched == m_list->viewport()) {
         switch (event->type()) {
+        case QEvent::MouseButtonPress: {
+            // The empty area below the cards drags the popup, like the rest
+            // of the background.
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            m_moving = false; // a new press: whatever was before is over
+            if (mouse->button() == Qt::LeftButton
+                && !m_list->indexAt(mouse->position().toPoint()).isValid() && startDrag())
+                return true;
+            break;
+        }
         case QEvent::MouseButtonRelease:
+            // The end of a drag is not a click on a card.
+            if (endDragIfReleased(static_cast<QMouseEvent *>(event)))
+                return true;
             return handleClick(static_cast<QMouseEvent *>(event));
         case QEvent::MouseMove: {
+            endDragIfReleased(static_cast<QMouseEvent *>(event));
             // Repaint the card under the pointer, so its hovered pin / cross
             // button highlights. (The list repaints a card the pointer
             // enters or leaves itself.)
@@ -496,12 +583,103 @@ qint64 PopupWindow::idAt(int row) const
     return item ? item->id : 0;
 }
 
+// A drag on any empty part (background, title, hint, below the cards) moves
+// the popup. The window manager does the move (_NET_WM_MOVERESIZE through
+// Qt), so it works for a frameless window under XWayland too.
+bool PopupWindow::startDrag()
+{
+    if (!windowHandle() || !windowHandle()->startSystemMove())
+        return false;
+    m_moving = true;
+    return true;
+}
+
+// The window manager keeps the pointer during the move and swallows the
+// button release, so usually the first sign that the drag is over is a mouse
+// move with no button held. (An Enter event is not one: Qt lets go of the
+// pointer to start the move, so an Enter can come before the drag begins.)
+bool PopupWindow::endDragIfReleased(const QMouseEvent *event)
+{
+    if (!m_moving || event->buttons() != Qt::NoButton)
+        return false;
+    m_moving = false;
+    m_unfocusedMove->stop();
+    // The move may have taken the focus. Without it the keys do nothing, and
+    // a click elsewhere would not close the popup.
+    if (!isActiveWindow()) {
+        activateWindow();
+        X11Activation::activate(this);
+    }
+    return true;
+}
+
+void PopupWindow::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton && startDrag()) {
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void PopupWindow::mouseMoveEvent(QMouseEvent *event)
+{
+    endDragIfReleased(event);
+    QWidget::mouseMoveEvent(event);
+}
+
+void PopupWindow::mouseReleaseEvent(QMouseEvent *event)
+{
+    endDragIfReleased(event);
+    QWidget::mouseReleaseEvent(event);
+}
+
+void PopupWindow::hideEvent(QHideEvent *event)
+{
+    if (m_dragged)
+        m_movedTo = pos();
+    m_moving = false;
+    m_dragged = false;
+    m_unfocusedMove->stop();
+    QWidget::hideEvent(event);
+}
+
+bool PopupWindow::event(QEvent *event)
+{
+    // The system font changed; changeEvent() doesn't get this one.
+    if (event->type() == QEvent::ApplicationFontChange) {
+        applyTheme(); // the font is in the style sheet
+        fitClearButton();
+        fitWidth();
+        m_delegate->clearCache();
+        m_list->doItemsLayout();
+        emit systemFontChanged();
+    }
+    return QWidget::event(event);
+}
+
 void PopupWindow::changeEvent(QEvent *event)
 {
-    // Like Windows: clicking anywhere else closes the popup.
-    if (event->type() == QEvent::ActivationChange && !isActiveWindow())
-        hide();
+    // Like Windows: clicking anywhere else closes the popup. Some window
+    // managers take the focus while they move it (GNOME doesn't); that must
+    // not close it. But m_moving may also be left over from a click on the
+    // title with no mouse move since, so it only counts while the popup moves.
+    if (event->type() == QEvent::ActivationChange && !isActiveWindow()) {
+        if (m_moving)
+            m_unfocusedMove->start();
+        else
+            hide();
+    }
     QWidget::changeEvent(event);
+}
+
+void PopupWindow::moveEvent(QMoveEvent *event)
+{
+    if (m_moving)
+        m_dragged = true; // not at the press: a mere click doesn't move it
+    if (m_unfocusedMove->isActive())
+        m_unfocusedMove->start();
+    QWidget::moveEvent(event);
 }
 
 void PopupWindow::paintEvent(QPaintEvent *)

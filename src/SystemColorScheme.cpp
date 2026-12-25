@@ -4,10 +4,14 @@
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
+#include <QTimer>
 
 #include <optional>
 
 namespace {
+
+constexpr int MaxRetries = 5;
+constexpr int RetryMs = 3000;
 
 const QString PortalService = QStringLiteral("org.freedesktop.portal.Desktop");
 const QString PortalPath = QStringLiteral("/org/freedesktop/portal/desktop");
@@ -45,12 +49,15 @@ SystemColorScheme::SystemColorScheme(QObject *parent)
 
 void SystemColorScheme::start()
 {
-    if (m_started)
+    if (m_asking || m_dark)
         return;
-    m_started = true;
-    QDBusConnection::sessionBus().connect(PortalService, PortalPath, SettingsInterface,
-                                          QStringLiteral("SettingChanged"), this,
-                                          SLOT(onSettingChanged(QString, QString, QDBusVariant)));
+    m_asking = true;
+    if (!m_listening) {
+        m_listening = true;
+        QDBusConnection::sessionBus().connect(PortalService, PortalPath, SettingsInterface,
+                                              QStringLiteral("SettingChanged"), this,
+                                              SLOT(onSettingChanged(QString, QString, QDBusVariant)));
+    }
     // ReadOne is newer (portal version 2); Read works everywhere.
     read(QStringLiteral("ReadOne"));
 }
@@ -65,7 +72,9 @@ void SystemColorScheme::read(const QString &method)
         const QDBusMessage reply = w->reply();
         if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
             if (const std::optional<uint> number = unwrap(reply.arguments().constFirst())) {
-                if (!m_changed) {
+                m_asking = false;
+                // A change signal that came in meanwhile is newer.
+                if (!m_dark) {
                     m_dark = isDarkValue(*number);
                     emit changed(*m_dark);
                 }
@@ -78,7 +87,12 @@ void SystemColorScheme::read(const QString &method)
             read(QStringLiteral("Read"));
             return;
         }
-        qWarning("SystemColorScheme: cannot read the desktop's colour scheme");
+        // At login the portal may be too slow to answer, or start too late.
+        m_asking = false;
+        if (++m_failures <= MaxRetries)
+            QTimer::singleShot(RetryMs, this, &SystemColorScheme::start);
+        else
+            qWarning("SystemColorScheme: cannot read the desktop's colour scheme");
     });
 }
 
@@ -88,7 +102,6 @@ void SystemColorScheme::onSettingChanged(const QString &nameSpace, const QString
     if (nameSpace != AppearanceNamespace || key != ColorSchemeKey)
         return;
     if (const std::optional<uint> number = unwrap(value.variant())) {
-        m_changed = true;
         m_dark = isDarkValue(*number);
         emit changed(*m_dark);
     }

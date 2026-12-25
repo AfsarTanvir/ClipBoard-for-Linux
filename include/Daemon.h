@@ -9,6 +9,8 @@
 #include "SystemColorScheme.h"
 
 #include <QObject>
+#include <QTimer>
+#include <QVariantMap>
 
 #include <optional>
 
@@ -58,10 +60,16 @@ private:
     void setUpShortcutsOnce();
     // Reads the look and paste settings and applies them.
     void applyLook();
-    // Reads every setting again and applies it (after an edit in the window).
-    void applySettings();
+    void applyFont();
+    void applyMaxItems();
+    void applyMaxImages();
+    void setDark(bool dark);
     AppSettings currentSettings() const;
-    void writeSetting(const QString &key, const QVariant &value);
+    // An edit in the settings window; saveSettings() writes and applies it.
+    void changeSetting(const QString &key, const QVariant &value);
+    void saveSettings();
+    void requestReset();
+    void declineReset();
     void resetSettings();
 
     HistoryStore m_store;
@@ -72,5 +80,8 @@ private:
     SettingsWindow m_settingsWindow;
     Paster m_paster;
     bool m_autoPaste = true;
+    QTimer m_saveTimer;
+    QVariantMap m_unsaved; // edits waiting for m_saveTimer
+    QVariantMap m_heldLimits; // history limits waiting for the answer to a reset
     bool m_followSystem = false; // appearance/theme=system
 };
