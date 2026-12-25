@@ -417,6 +417,9 @@ void Daemon::ClearAll()
 void Daemon::Quit()
 {
     saveSettings();
+    // Quitting closes the windows, which looks like "Cancel" to a reset or
+    // the end of an edit. Neither may delete history.
+    m_quitting = true;
     QCoreApplication::quit();
 }
 
@@ -632,6 +635,8 @@ AppSettings Daemon::currentSettings() const
 // A slider sends many steps a second: save and apply once they pause.
 void Daemon::changeSetting(const QString &key, const QVariant &value)
 {
+    if (m_quitting)
+        return;
     m_unsaved.insert(key, value);
     m_saveTimer.start();
 }
@@ -691,6 +696,8 @@ void Daemon::requestReset()
 // expects a lower one to delete history.
 void Daemon::declineReset()
 {
+    if (m_quitting)
+        return;
     m_unsaved.insert(std::exchange(m_heldLimits, {}));
     saveSettings();
     m_settingsWindow.setValues(currentSettings());
@@ -721,6 +728,8 @@ void Daemon::ShowSettings()
 {
     m_popup.hide();
     saveSettings(); // or the window would show the values before the last edit
-    m_settingsWindow.setValues(currentSettings());
+    // An open window is up to date, and may hold a limit still being typed.
+    if (!m_settingsWindow.isVisible())
+        m_settingsWindow.setValues(currentSettings());
     m_settingsWindow.present();
 }

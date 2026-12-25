@@ -379,14 +379,17 @@ SettingsWindow::SettingsWindow(QWidget *parent)
 
     // Lowering a limit deletes history, so it is saved only once the edit is
     // done (Enter or leaving the box), not on every arrow press. On "Reset to
-    // default" it waits: a reset replaces it, moving on without one saves it
-    // (see eventFilter).
+    // default" it waits: a reset replaces it, moving on without one saves it.
+    // It also waits while another window is used (see eventFilter): the number
+    // may be half typed.
     for (QSpinBox *box : {m_maxItems, m_maxImages}) {
         connect(box, &QSpinBox::editingFinished, this, [this] {
-            if (focusWidget() != m_reset)
+            if (focusWidget() != m_reset && !m_windowLeft)
                 reportLimits();
         });
     }
+    m_savedMaxItems = m_maxItems->value();
+    m_savedMaxImages = m_maxImages->value();
     m_reset->installEventFilter(this);
     for (QWidget *control : std::initializer_list<QWidget *>{m_maxItems, m_maxImages, m_autoPaste, m_pasteKeys,
                                                              m_theme, m_opacity, m_fontFamily, m_fontSize,
@@ -568,6 +571,17 @@ void SettingsWindow::reportLimits()
     report(m_maxImages, &m_savedMaxImages, QStringLiteral("history/maxImages"));
 }
 
+// Closing the window finishes an edit. Minimising it (spontaneous) doesn't.
+void SettingsWindow::hideEvent(QHideEvent *event)
+{
+    if (!event->spontaneous() && !m_question) {
+        m_maxItems->interpretText();
+        m_maxImages->interpretText();
+        reportLimits();
+    }
+    QWidget::hideEvent(event);
+}
+
 void SettingsWindow::paintEvent(QPaintEvent *)
 {
     QColor background = Theme::colors().window;
@@ -578,9 +592,17 @@ void SettingsWindow::paintEvent(QPaintEvent *)
 
 bool SettingsWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    // Before the control sees it: a spin box finishes its edit then, also
+    // when only the window loses the focus.
+    if (event->type() == QEvent::FocusOut) {
+        const Qt::FocusReason reason = static_cast<QFocusEvent *>(event)->reason();
+        m_windowLeft = reason == Qt::ActiveWindowFocusReason || reason == Qt::PopupFocusReason;
+    } else if (event->type() == QEvent::FocusIn) {
+        m_windowLeft = false;
+    }
     // "Reset to default" is left without a reset. The question takes the
     // focus too, but its answer isn't known yet.
-    if (watched == m_reset && event->type() == QEvent::FocusOut && !m_question)
+    if (watched == m_reset && event->type() == QEvent::FocusOut && !m_windowLeft && !m_question)
         reportLimits();
     if (watched != m_reset) {
         // The wheel scrolls the form and never changes a value it passes over.

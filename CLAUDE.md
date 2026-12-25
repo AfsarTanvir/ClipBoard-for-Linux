@@ -300,8 +300,9 @@ portal the app stays dark.
 A form for every setting in the table below, plus "Reset to default". It only shows values
 (`setValues(AppSettings)`, signals blocked) and reports edits (`changed(key, value)`). It must never
 delete history by accident, because lowering a limit prunes the store for good:
-- The limit boxes report on `editingFinished` (Enter, leaving the box, closing the window), not on
-  each step. All controls ignore the wheel (no focus from it either); it scrolls the form. `present()` puts the focus
+- The limit boxes report on `editingFinished` (Enter, leaving the box) and when the window closes
+  (`hideEvent`), not on each step, and not when only the window loses the focus (`m_windowLeft`): the
+  number may be half typed. `ShowSettings` doesn't refill an open window for the same reason. All controls ignore the wheel (no focus from it either); it scrolls the form. `present()` puts the focus
   on Close, not on a limit. While "Reset to default" has the focus an edit waits: a reset replaces
   it, moving on without one saves it (`eventFilter`).
 - A limit in the file above the usual range raises the box's maximum; showing it capped would make
@@ -309,7 +310,8 @@ delete history by accident, because lowering a limit prunes the store for good:
 - `Daemon::requestReset` has it ask first (`askReset()`) when the default limits are lower than the
   ones the store uses (`open()`, never `exec()`: the daemon must keep running). A limit not
   saved yet waits in `m_heldLimits`, so saving other edits meanwhile (`ShowSettings`, `Quit`) can't
-  prune. `declineReset()` saves it and shows the saved values again: a limit typed but not entered
+  prune. Quitting closes the question, which looks like "Cancel", so nothing is saved once
+  `m_quitting` is set. `declineReset()` saves it and shows the saved values again: a limit typed but not entered
   goes back, as nobody expects "Cancel" to delete history.
 
 It shows the look it sets: `setTextFont()` and `setOpacity()` get the same values as the popup's.
