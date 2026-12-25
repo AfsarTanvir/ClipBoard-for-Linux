@@ -24,7 +24,7 @@ class QTimer;
 // Keys:   Up/Down/PgUp/PgDn/Home/End move, Enter pastes, 1-9 paste that item,
 //         P pins, Delete removes, Ctrl+Delete clears the unpinned items the
 //         filter shows, Left/Right (or Tab) switch between All, Text, Images
-//         and Pinned, Esc closes.
+//         and Pinned, U installs an update if there is one, Esc closes.
 // Mouse:  wheel scrolls, click pastes, the pin / cross buttons pin / remove,
 //         the chips at the top filter the list, dragging an empty part moves
 //         the popup.
@@ -44,6 +44,10 @@ public:
     // Font for the copied text; lays the cards out again. Does
     // nothing if it is the one in use.
     void setTextFont(const QFont &font);
+    // Shows the update button for that version; an empty one hides it.
+    void setUpdate(const QString &version);
+    // The update is being installed: the button can't be used.
+    void setUpdating(bool updating);
 
 signals:
     // The desktop's font changed while running; the font given to
@@ -51,6 +55,7 @@ signals:
     void systemFontChanged();
     void pasteRequested(qint64 id);
     void settingsRequested();
+    void updateRequested();
     void pinToggleRequested(qint64 id);
     void removeRequested(qint64 id);
     // Remove the unpinned items the filter shows (all of them for All).
@@ -80,6 +85,8 @@ private:
     void restoreSelection();
     void updateEmptyState();
     void requestClear();
+    void requestUpdate();
+    void showUpdateState();
     qint64 idAt(int row) const;
     void moveToPlace();
     bool startDrag();
@@ -92,6 +99,9 @@ private:
     QLabel *m_emptyLabel;
     QStackedWidget *m_stack;
     QPushButton *m_clearAllButton;
+    QPushButton *m_updateButton;
+    QString m_updateVersion;
+    bool m_updating = false;
     QButtonGroup *m_filterButtons;
     int m_lastRow = 0;
     int m_opacity = Theme::MaxOpacity;

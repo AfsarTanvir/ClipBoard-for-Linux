@@ -8,11 +8,14 @@
 #include <QDBusConnection>
 #include <QDBusContext>
 #include <QDBusVariant>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QImage>
 #include <QListView>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSpinBox>
@@ -291,6 +294,42 @@ private slots:
         QCOMPARE(QSettings().value(QStringLiteral("history/maxItems")).toInt(), 100);
         QVERIFY(Theme::isDark());
         QCOMPARE(itemCount(), 30);
+    }
+
+    void updateCheckIsSavedAndReset()
+    {
+        Daemon daemon(m_dbPath);
+        QVERIFY(daemon.start());
+        const QString key = QStringLiteral("update/check");
+        emit settingsWindow()->changed(key, QStringLiteral("false"));
+        QTRY_COMPARE(QSettings().value(key).toString(), QStringLiteral("false"));
+        QCOMPARE(itemCount(), 30);
+        emit settingsWindow()->resetRequested();
+        QCOMPARE(QSettings().value(key).toString(), QStringLiteral("true"));
+    }
+
+    // A typo must not make the app go online.
+    void unreadableUpdateCheckIsOff()
+    {
+        QSettings().setValue(QStringLiteral("update/check"), QStringLiteral("flase"));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("ignoring invalid")));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("update/check counts as off")));
+        Daemon daemon(m_dbPath);
+        QVERIFY(daemon.start());
+    }
+
+    // Left by the version that installed this one; reported only once.
+    void updateIsReportedOnce()
+    {
+        const QString folder = QDir::homePath() + QStringLiteral("/.local/state/clipboard-linux");
+        QVERIFY(QDir().mkpath(folder));
+        QFile file(folder + QStringLiteral("/updating-to"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("9.0.0");
+        file.close();
+        Daemon daemon(m_dbPath);
+        QVERIFY(daemon.start());
+        QVERIFY(!file.exists());
     }
 
     void cleanup()

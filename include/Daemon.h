@@ -7,6 +7,8 @@
 #include "PopupWindow.h"
 #include "SettingsWindow.h"
 #include "SystemColorScheme.h"
+#include "UpdateChecker.h"
+#include "UpdateInstaller.h"
 
 #include <QObject>
 #include <QTimer>
@@ -58,6 +60,8 @@ private:
     void togglePin(qint64 id);
     std::optional<ClipItem> findItem(qint64 id) const;
     void setUpShortcutsOnce();
+    void reportUpdate();
+    void installUpdate();
     // Reads the look and paste settings and applies them.
     void applyLook();
     void applyFont();
@@ -79,6 +83,10 @@ private:
     SystemColorScheme m_colorScheme;
     SettingsWindow m_settingsWindow;
     Paster m_paster;
+    UpdateChecker m_updates;
+    UpdateInstaller m_installer;
+    bool m_updateRefused = false; // no password given, once
+    bool m_updateFailed = false; // then the next try is in the browser
     bool m_autoPaste = true;
     QTimer m_saveTimer;
     QVariantMap m_unsaved; // edits waiting for m_saveTimer

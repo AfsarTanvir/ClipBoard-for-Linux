@@ -11,6 +11,7 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScreen>
+#include <QSignalSpy>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QTest>
@@ -25,14 +26,19 @@ private slots:
     void popupHoldsItsHeaderAtEverySize_data()
     {
         QTest::addColumn<QString>("family");
-        QTest::newRow("default") << QString();
-        QTest::newRow("wide") << QStringLiteral("DejaVu Sans");
-        QTest::newRow("mono") << QStringLiteral("DejaVu Sans Mono");
+        QTest::addColumn<bool>("update");
+        for (const bool update : {false, true}) {
+            const char *with = update ? " with update" : "";
+            QTest::addRow("default%s", with) << QString() << update;
+            QTest::addRow("wide%s", with) << QStringLiteral("DejaVu Sans") << update;
+            QTest::addRow("mono%s", with) << QStringLiteral("DejaVu Sans Mono") << update;
+        }
     }
 
     void popupHoldsItsHeaderAtEverySize()
     {
         QFETCH(QString, family);
+        QFETCH(bool, update);
         QTemporaryDir dir;
         HistoryStore store(dir.filePath(QStringLiteral("history.db")));
         QVERIFY(store.open());
@@ -42,9 +48,13 @@ private slots:
         for (int size = Theme::MinFontSize; size <= Theme::MaxFontSize; ++size) {
             QApplication::setFont(Theme::font(system, family, size));
             PopupWindow popup(&model);
+            if (update)
+                popup.setUpdate(QStringLiteral("0.4.1"));
             popup.showPopup();
             QCoreApplication::processEvents();
             for (const QPushButton *b : popup.findChildren<QPushButton *>()) {
+                if (b->isHidden())
+                    continue; // no update
                 const QRect shown(b->mapTo(&popup, QPoint()), b->size());
                 const QByteArray where = QStringLiteral("%1 at %2 pt").arg(b->text()).arg(size).toUtf8();
                 QVERIFY2(popup.rect().contains(shown), where.constData());
@@ -84,6 +94,44 @@ private slots:
         QTRY_COMPARE(layoutOf(popup), layoutOf(fresh));
         QApplication::setFont(system);
         QTRY_COMPARE(layoutOf(popup), before);
+    }
+
+    void showsTheUpdateButtonOnlyForAnUpdate()
+    {
+        HistoryStore store(QString{});
+        HistoryModel model(&store);
+        PopupWindow popup(&model);
+        QSignalSpy requested(&popup, &PopupWindow::updateRequested);
+        auto *update = popup.findChild<QPushButton *>(QStringLiteral("update"));
+        QVERIFY(update);
+        auto *keys = popup.findChild<QListView *>();
+        popup.showPopup();
+        QVERIFY(!update->isVisible());
+        QTest::keyClick(keys, Qt::Key_U);
+        QCOMPARE(requested.count(), 0);
+
+        popup.setUpdate(QStringLiteral("0.4.1"));
+        QVERIFY(update->isVisible());
+        QVERIFY(update->toolTip().contains(QStringLiteral("0.4.1")));
+        QCOMPARE(popup.width(), 400);
+        QCoreApplication::processEvents();
+        for (const QPushButton *b : popup.findChildren<QPushButton *>())
+            QVERIFY(b->width() >= b->sizeHint().width());
+        QTest::keyClick(keys, Qt::Key_U);
+        QCOMPARE(requested.count(), 1);
+        QVERIFY(!popup.isVisible()); // or it would cover the password dialog
+
+        popup.showPopup();
+        popup.setUpdating(true);
+        QTest::mouseClick(update, Qt::LeftButton);
+        QTest::keyClick(keys, Qt::Key_U);
+        QCOMPARE(requested.count(), 1);
+        popup.setUpdating(false);
+        QTest::mouseClick(update, Qt::LeftButton);
+        QCOMPARE(requested.count(), 2);
+        popup.setUpdate({});
+        popup.showPopup();
+        QVERIFY(!update->isVisible());
     }
 
     // The setting is for the copied text: the controls stay as they are.

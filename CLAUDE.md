@@ -6,7 +6,7 @@ Guidance for Claude Code when working in this repository.
 
 `clipboard-linux` is a clipboard history manager for GNOME on Wayland, modelled on the
 Windows **Win + V** popup. It keeps text and images. One binary is both the background service (daemon) and its
-command-line client. It is written in C++20 with Qt 6 (Widgets, SQL, D-Bus), stores history
+command-line client. It is written in C++20 with Qt 6 (Widgets, SQL, D-Bus, Network), stores history
 in SQLite, and uses libxcb and the kernel's `/dev/uinput` to work around Wayland's limits.
 
 License: GPL-3.0-only ([LICENSE](LICENSE)), copyright Afsar Tanvir and contributors. Code added
@@ -69,7 +69,7 @@ the lint, on both the app and the test target. Keep new code warning-free.
 CMakeLists.txt            app target, test target, install rule
 include/                  all headers (one class per file)
 src/                      matching .cpp files + main.cpp
-tests/                    QtTest tests (HistoryStore, Theme, both windows, Daemon)
+tests/                    QtTest tests (HistoryStore, Theme, both windows, Daemon, updates)
 packaging/                udev rule, autostart .desktop, app-grid settings .desktop,
                           GNOME shortcut installer (Python,
                           installed as clipboard-linux-shortcuts), stop-daemon.sh (quit a
@@ -340,6 +340,20 @@ and `install.sh` get it). Theme `system`: the `SystemColorScheme` handler is con
 checks `m_followSystem`; `start()` is idempotent, `isDark()` gives the last portal value, and until
 there is one the theme stays as it is.
 
+**`Release`**, **`UpdateChecker`**, **`UpdateInstaller`** ([src/Release.cpp](src/Release.cpp),
+[src/UpdateChecker.cpp](src/UpdateChecker.cpp), [src/UpdateInstaller.cpp](src/UpdateInstaller.cpp))
+The only code that goes online. `Release::parse` reads GitHub's "latest release" answer strictly: a
+package counts only if it is for this Ubuntu version, has a SHA-256 and comes from this project's
+releases; otherwise a click opens the release page. `UpdateChecker` asks at most once a day (an hourly
+timer looks at the age of `~/.local/state/clipboard-linux/latest-release.json`, GitHub's last answer),
+is silent on errors, and stays off while the app's version is unknown, as in `test_daemon`.
+`UpdateInstaller` downloads to `~/.cache/clipboard-linux`, checks the hash and calls PackageKit's
+`InstallFiles` on the system bus, all on one connection. Not `pkexec apt`: the package's postinst quits
+this app, and apt as our child could die with it. `Daemon::installUpdate` decides between install
+(only a copy apt knows, `installedFromPackage()`) and browser; after a failure, or when the password was
+refused twice (PackageKit doesn't tell a closed dialog from a denied user), the next click goes to the
+browser. Turning `update/check` off also stops a running download (`stopDownload()`). The file `updating-to` lets the new version report success after the restart.
+
 **`Paster`** ([src/Paster.cpp](src/Paster.cpp))
 Creates a virtual keyboard on `/dev/uinput` once at startup (the compositor needs time to notice
 a new device). `paste()` opens the physical keyboards under `/dev/input/event*` (those with A
@@ -455,6 +469,7 @@ running, so the scripts can race it.
 | `appearance/fontFamily` | empty | font of the copied text (the popup's list; its controls keep the system font); empty = the app's default (system) font. A family that isn't installed (`QFontDatabase::hasFamily()`) is reported and ignored |
 | `appearance/fontSize` | `0` | size of the copied text in points, moved into 8–20 (`Theme::font`); `0` or less = the default size. Not a number: reported, default size |
 | `appearance/theme` | `dark` | `dark`, `light` or `system` (follows GNOME's Appearance setting while running); anything else is reported and means dark |
+| `update/check` | `true` | ask GitHub once a day for a newer version; `false` = never go online. Same words as `paste/auto`; anything else counts as off |
 
 A new setting should be read in `applyLook()` (or, if applying it can delete something, in its own
 function called from `saveSettings()` only when its key was edited), get a control and a default in
@@ -517,6 +532,9 @@ of focusing it.
 - [tests/test_daemon.cpp](tests/test_daemon.cpp) checks what settings edits do to the history and
   the theme. CTest runs it in `dbus-run-session` with a temporary `HOME`; never run it on the
   session's own bus, where the installed app owns the name.
+- [tests/test_updates.cpp](tests/test_updates.cpp) uses a local HTTP server and a fake PackageKit on
+  a private bus. Tests never go online. Don't use raw strings with `//` in test files: moc then
+  misses the classes below them.
 - The watcher and paste paths have no automated tests; they need a real GNOME
   Wayland session to check by hand (copy text and a screenshot, Super+V, pick an item, see it
   pasted; ← → through the filters). Whether GNOME mirrors image copies between Wayland apps
