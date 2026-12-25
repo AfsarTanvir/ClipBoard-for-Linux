@@ -535,6 +535,42 @@ private slots:
         QVERIFY2(after < full / 4, qPrintable(QStringLiteral("%1 -> %2").arg(full).arg(after)));
     }
 
+    void onlyTheUserCanReadIt_data()
+    {
+        QTest::addColumn<bool>("existing");
+        QTest::newRow("new") << false;
+        QTest::newRow("made by an earlier version") << true;
+    }
+
+    void onlyTheUserCanReadIt()
+    {
+        QFETCH(bool, existing);
+        const QString folder = m_dir.filePath(existing ? QStringLiteral("old") : QStringLiteral("new"));
+        const QString path = folder + QStringLiteral("/history.db");
+        constexpr QFile::Permissions Others = QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup
+            | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther;
+        if (existing) {
+            HistoryStore store(path);
+            QVERIFY(store.open());
+            store.addText(QStringLiteral("kept"));
+            for (const char *suffix : {"", "-wal", "-shm"})
+                QVERIFY(QFile::setPermissions(path + QLatin1String(suffix), QFile::ReadOwner
+                                              | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther));
+            QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                          | QFile::ReadOther | QFile::ExeOther));
+        }
+        HistoryStore store(path);
+        QVERIFY(store.open());
+        store.addText(QStringLiteral("secret"));
+        QCOMPARE(store.items().size(), existing ? 2 : 1);
+        QVERIFY(!(QFile::permissions(folder) & Others));
+        for (const char *suffix : {"", "-wal", "-shm"}) {
+            const QString file = path + QLatin1String(suffix);
+            QVERIFY2(QFile::exists(file), qPrintable(file));
+            QVERIFY2(!(QFile::permissions(file) & Others), qPrintable(file));
+        }
+    }
+
     void emitsChanged()
     {
         HistoryStore store(m_dbPath);

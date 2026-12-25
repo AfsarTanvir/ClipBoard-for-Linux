@@ -403,7 +403,8 @@ if the name is taken, it logs "already running" and `main` exits with 1.
 `~/.local/share/clipboard-linux/history.db`, WAL mode with `journal_size_limit` 4 MiB (one
 large image must not leave the WAL file big), `auto_vacuum = INCREMENTAL` (FULL would move
 megabytes of other images on every commit that deletes one; `reclaimSpace()` shrinks the file
-once a lot is free), set up in `HistoryStore::open()`. Schema version 1
+once a lot is free), set up in `HistoryStore::open()`. Only the user can read the folder (0700) and the
+files (0600); `open()` also corrects installs from before 0.4.0. Schema version 1
 (`PRAGMA user_version`):
 
 ```sql

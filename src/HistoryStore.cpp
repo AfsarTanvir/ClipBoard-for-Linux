@@ -4,6 +4,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QSqlDatabase>
@@ -28,6 +29,29 @@ constexpr char PngSignature[] = "\x89PNG\r\n\x1a\n";
 // Free pages are given back to the disk once there are at least this many
 // (4 MiB with SQLite's 4 KiB pages) and they are a quarter of the file.
 constexpr qint64 ReclaimMinPages = 1024;
+
+// The history holds whatever was copied, so only the user may read it, also
+// where the home folder is open to others. SQLite gives its -wal and -shm
+// files the permissions of the database.
+void makePrivate(const QString &dbPath)
+{
+    constexpr QFile::Permissions PrivateFile = QFile::ReadOwner | QFile::WriteOwner;
+    const QString folder = QFileInfo(dbPath).absolutePath();
+    if (!QFile::setPermissions(folder, PrivateFile | QFile::ExeOwner))
+        qWarning("HistoryStore: cannot make %s private", qPrintable(folder));
+    if (!QFileInfo::exists(dbPath)) {
+        // Before SQLite makes it, readable by everyone.
+        QFile file(dbPath);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly, PrivateFile))
+            qWarning("HistoryStore: cannot create %s", qPrintable(dbPath));
+        return;
+    }
+    for (const char *suffix : {"", "-wal", "-shm"}) {
+        const QString file = dbPath + QLatin1String(suffix);
+        if (QFileInfo::exists(file) && !QFile::setPermissions(file, PrivateFile))
+            qWarning("HistoryStore: cannot make %s private", qPrintable(file));
+    }
+}
 
 bool isPng(const QByteArray &data)
 {
@@ -93,6 +117,7 @@ HistoryStore::~HistoryStore()
 bool HistoryStore::open()
 {
     QDir().mkpath(QFileInfo(m_dbPath).absolutePath());
+    makePrivate(m_dbPath);
 
     QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
     db.setDatabaseName(m_dbPath);
