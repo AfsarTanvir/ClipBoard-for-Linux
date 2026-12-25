@@ -104,7 +104,16 @@ int runClient()
     } else if (parser.isSet(clearAllOption)) {
         reply = daemon.call(QStringLiteral("ClearAll"));
     } else if (parser.isSet(settingsOption)) {
-        reply = daemon.call(QStringLiteral("ShowSettings"));
+        // A service that has just started owns its name before it exports
+        // its object, so the first calls can fail: keep trying a while.
+        QElapsedTimer waited;
+        waited.start();
+        for (;;) {
+            reply = daemon.call(QStringLiteral("ShowSettings"));
+            if (reply.type() != QDBusMessage::ErrorMessage || waited.elapsed() >= StartTimeoutMs)
+                break;
+            QThread::msleep(100);
+        }
     } else {
         reply = daemon.call(QStringLiteral("Quit"));
     }
@@ -138,6 +147,11 @@ int main(int argc, char *argv[])
 
     // The app lives in the background; hiding the popup must not quit it.
     QApplication::setQuitOnLastWindowClosed(false);
+    // GNOME shows the settings window under our app-grid entry, not under
+    // whatever app launched us (a terminal passes its own desktop file on).
+    QGuiApplication::setDesktopFileName(QStringLiteral("clipboard-linux-settings"));
+    qunsetenv("GIO_LAUNCHED_DESKTOP_FILE");
+    qunsetenv("GIO_LAUNCHED_DESKTOP_FILE_PID");
 
     // ~/.local/share/clipboard-linux/history.db
     const QString dbPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)

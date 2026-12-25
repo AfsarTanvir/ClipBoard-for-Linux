@@ -6,17 +6,24 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QEvent>
 #include <QFontDatabase>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPalette>
+#include <QPixmap>
+#include <QPolygonF>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVariantAnimation>
 
 namespace {
 
@@ -39,7 +46,92 @@ void selectData(QComboBox *box, const QString &value)
     box->setCurrentIndex(qMax(0, index));
 }
 
+constexpr int WipeMs = 450;
+
+QPalette paletteFor(const Theme::Palette &c)
+{
+    QPalette p;
+    for (const QPalette::ColorGroup group : {QPalette::Active, QPalette::Inactive}) {
+        p.setColor(group, QPalette::Window, c.window);
+        p.setColor(group, QPalette::WindowText, c.text);
+        p.setColor(group, QPalette::Base, c.card);
+        p.setColor(group, QPalette::AlternateBase, c.cardHover);
+        p.setColor(group, QPalette::Text, c.text);
+        p.setColor(group, QPalette::Button, c.card);
+        p.setColor(group, QPalette::ButtonText, c.text);
+        p.setColor(group, QPalette::Highlight, c.accent);
+        p.setColor(group, QPalette::HighlightedText, c.onAccent);
+        p.setColor(group, QPalette::ToolTipBase, c.card);
+        p.setColor(group, QPalette::ToolTipText, c.text);
+        p.setColor(group, QPalette::PlaceholderText, c.textDim);
+        p.setColor(group, QPalette::Light, c.cardSelected);
+        p.setColor(group, QPalette::Midlight, c.cardHover);
+        p.setColor(group, QPalette::Mid, c.border);
+        p.setColor(group, QPalette::Dark, c.border);
+        p.setColor(group, QPalette::Shadow, c.border);
+    }
+    p.setColor(QPalette::Disabled, QPalette::Window, c.window);
+    p.setColor(QPalette::Disabled, QPalette::Base, c.window);
+    p.setColor(QPalette::Disabled, QPalette::Button, c.window);
+    for (const QPalette::ColorRole role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
+        p.setColor(QPalette::Disabled, role, c.textDim);
+    return p;
+}
+
 } // namespace
+
+// Covers the window with a picture of the old theme and shrinks it away
+// along a diagonal from the top-left corner, so the new theme sweeps in.
+class ThemeWipe : public QWidget
+{
+public:
+    explicit ThemeWipe(QWidget *parent)
+        : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        hide();
+        m_animation.setStartValue(0.0);
+        m_animation.setEndValue(1.0);
+        m_animation.setDuration(WipeMs);
+        m_animation.setEasingCurve(QEasingCurve::InOutCubic);
+        connect(&m_animation, &QVariantAnimation::valueChanged, this, [this] { update(); });
+        connect(&m_animation, &QVariantAnimation::finished, this, [this] {
+            hide();
+            m_old = QPixmap();
+        });
+    }
+
+    void start(const QPixmap &old)
+    {
+        m_old = old;
+        setGeometry(parentWidget()->rect());
+        raise();
+        show();
+        m_animation.stop();
+        m_animation.start();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        // Points with x + y below the front already show the new theme.
+        const qreal front = m_animation.currentValue().toReal() * (width() + height());
+        QPolygonF oldPart;
+        oldPart << QPointF(front, 0) << QPointF(width(), 0) << QPointF(width(), height())
+                << QPointF(0, height()) << QPointF(0, front);
+        oldPart = oldPart.intersected(QPolygonF(QRectF(rect())));
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QPainterPath clip;
+        clip.addPolygon(oldPart);
+        painter.setClipPath(clip);
+        painter.drawPixmap(0, 0, m_old);
+    }
+
+private:
+    QPixmap m_old;
+    QVariantAnimation m_animation;
+};
 
 SettingsWindow::SettingsWindow(QWidget *parent)
     : QWidget(parent, Qt::Window)
@@ -118,10 +210,28 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     layout->addStretch();
     layout->addWidget(buttons);
 
-    connect(m_maxItems, &QSpinBox::valueChanged, this,
-            [this](int value) { emit changed(QStringLiteral("history/maxItems"), value); });
-    connect(m_maxImages, &QSpinBox::valueChanged, this,
-            [this](int value) { emit changed(QStringLiteral("history/maxImages"), value); });
+    // Lowering a limit deletes history, so it is saved only once the edit is
+    // done (Enter or leaving the box), not on every arrow press or wheel step.
+    connect(m_maxItems, &QSpinBox::editingFinished, this, [this] {
+        if (m_maxItems->value() != m_savedMaxItems) {
+            m_savedMaxItems = m_maxItems->value();
+            emit changed(QStringLiteral("history/maxItems"), m_savedMaxItems);
+        }
+    });
+    connect(m_maxImages, &QSpinBox::editingFinished, this, [this] {
+        if (m_maxImages->value() != m_savedMaxImages) {
+            m_savedMaxImages = m_maxImages->value();
+            emit changed(QStringLiteral("history/maxImages"), m_savedMaxImages);
+        }
+    });
+    // Scrolling the window over a box must not change it.
+    for (QSpinBox *box : {m_maxItems, m_maxImages}) {
+        box->setFocusPolicy(Qt::StrongFocus);
+        box->installEventFilter(this);
+    }
+
+    m_wipe = new ThemeWipe(this);
+    applyTheme();
     connect(m_autoPaste, &QCheckBox::toggled, this, [this](bool on) {
         emit changed(QStringLiteral("paste/auto"), on ? QStringLiteral("true") : QStringLiteral("false"));
     });
@@ -152,6 +262,8 @@ void SettingsWindow::setValues(const AppSettings &values)
     };
     m_maxItems->setValue(values.maxItems);
     m_maxImages->setValue(values.maxImages);
+    m_savedMaxItems = m_maxItems->value();
+    m_savedMaxImages = m_maxImages->value();
     m_autoPaste->setChecked(values.autoPaste);
     selectData(m_pasteKeys, values.pasteKeys);
     selectData(m_theme, values.theme);
@@ -159,6 +271,31 @@ void SettingsWindow::setValues(const AppSettings &values)
     m_opacityLabel->setText(percent(m_opacity->value()));
     selectData(m_fontFamily, values.fontFamily);
     m_fontSize->setValue(values.fontSize > 0 ? values.fontSize : SystemFontSizeSlot);
+}
+
+void SettingsWindow::applyTheme()
+{
+    const QPalette next = paletteFor(Theme::colors());
+    if (palette() == next)
+        return;
+    // Sweep only when the change can be seen; a hidden window just switches.
+    const bool animate = isVisible() && !size().isEmpty();
+    const QPixmap old = animate ? grab() : QPixmap();
+    setPalette(next);
+    if (animate)
+        m_wipe->start(old);
+}
+
+bool SettingsWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::Wheel) {
+        auto *widget = qobject_cast<QWidget *>(watched);
+        if (widget && !widget->hasFocus()) {
+            event->ignore(); // lets the window have it
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void SettingsWindow::present()

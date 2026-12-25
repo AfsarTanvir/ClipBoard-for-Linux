@@ -6,5 +6,6 @@ Comment=History size, pasting, theme, transparency and font of the Super+V clipb
 Exec=@BINARY@ --settings
 Icon=edit-paste
 Terminal=false
+StartupWMClass=clipboard-linux
 Categories=Utility;Settings;
 Keywords=clipboard;history;paste;
