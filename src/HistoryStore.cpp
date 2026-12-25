@@ -3,6 +3,7 @@
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -32,6 +33,12 @@ constexpr qint64 ReclaimMinPages = 1024;
 // How many go in one step, and the pause that lets the app work in between.
 constexpr int ReclaimStepPages = 512;
 constexpr int ReclaimPauseMs = 10;
+// Another program is reading the database: try again later.
+constexpr int ReclaimRetryMs = 2000;
+// Quitting takes no longer than about this: an update starts the new version
+// a few seconds after asking this one to quit. open() does the rest.
+constexpr int ReclaimQuitMs = 1500;
+constexpr qint64 VacuumMaxPages = 8192; // 32 MiB of kept items
 
 // The history holds whatever was copied, so only the user may read it, also
 // where the home folder is open to others. SQLite gives its -wal and -shm
@@ -105,7 +112,6 @@ HistoryStore::HistoryStore(const QString &dbPath, int maxUnpinned, int maxImages
     , m_maxUnpinned(qMax(1, maxUnpinned))
     , m_maxImages(qMax(0, maxImages))
 {
-    m_reclaimTimer.setInterval(ReclaimPauseMs);
     connect(&m_reclaimTimer, &QTimer::timeout, this, &HistoryStore::reclaimStep);
 }
 
@@ -377,7 +383,8 @@ void HistoryStore::remove(qint64 id)
     query.prepare(QStringLiteral("DELETE FROM items WHERE id = ?"));
     query.addBindValue(id);
     query.exec();
-    reclaimSpace();
+    query.finish();
+    reclaimSpace(true);
     emit changed();
 }
 
@@ -483,17 +490,17 @@ void HistoryStore::reclaimSpace(bool all)
 {
     // With auto_vacuum = INCREMENTAL, deleted pages stay in the file and are
     // reused. That keeps a full history (one image in, one out) from
-    // rewriting megabytes on every copy. Once a lot is free, e.g. after
-    // Clear all, it goes back to the disk. A database that could not be
-    // switched to INCREMENTAL (see migrate()) keeps its free pages.
-    if (!m_canReclaim || m_reclaimTimer.isActive())
-        return;
-    const qint64 freePages = pragma(QStringLiteral("freelist_count"));
-    if (freePages == 0
-        || (!all && (freePages < ReclaimMinPages
-                     || freePages * 4 < pragma(QStringLiteral("page_count")))))
-        return;
-    m_reclaimTimer.start();
+    // rewriting megabytes on every copy, so then it waits until a lot is
+    // free. What the user deleted goes at once (all).
+    if (!all) {
+        if (m_reclaimTimer.isActive())
+            return;
+        const qint64 freePages = pragma(QStringLiteral("freelist_count"));
+        if (!m_canReclaim || freePages < ReclaimMinPages
+            || freePages * 4 < pragma(QStringLiteral("page_count")))
+            return;
+    }
+    m_reclaimTimer.start(ReclaimPauseMs);
 }
 
 // Gives a few free pages back and leaves the rest to the timer: doing them
@@ -501,12 +508,16 @@ void HistoryStore::reclaimSpace(bool all)
 // many images were deleted.
 void HistoryStore::reclaimStep()
 {
+    // Never waits for another program that uses the database: that would hold
+    // up the app.
+    exec(QStringLiteral("PRAGMA busy_timeout = 0"));
     const qint64 before = pragma(QStringLiteral("freelist_count"));
     QSqlDatabase db = QSqlDatabase::database(m_connectionName);
     // incremental_vacuum frees one page per (column-less) row it returns,
     // and Qt's driver steps such a statement only once per exec(). So run it
     // once per page, in one transaction so it is quick.
-    if (db.transaction()) {
+    // Not in a database that couldn't be switched to INCREMENTAL (migrate()).
+    if (m_canReclaim && before > 0 && db.transaction()) {
         QSqlQuery query(db);
         query.prepare(QStringLiteral("PRAGMA incremental_vacuum"));
         for (int page = 0; page < ReclaimStepPages && query.exec(); ++page) {
@@ -516,26 +527,39 @@ void HistoryStore::reclaimStep()
             db.rollback();
     }
     const qint64 left = pragma(QStringLiteral("freelist_count"));
-    // Also if nothing was freed, e.g. on a full disk: not again and again.
-    if (left == 0 || left >= before)
+    if (left == 0 || !m_canReclaim)
         endReclaim();
+    else if (left < before)
+        m_reclaimTimer.start(ReclaimPauseMs);
+    else
+        m_reclaimTimer.start(ReclaimRetryMs); // locked, or the disk is full
+    exec(QStringLiteral("PRAGMA busy_timeout = 5000")); // Qt's default
 }
 
-// The file itself only shrinks when the WAL file is written back to it.
-// Until then it holds what was deleted.
+// The file itself only changes when the WAL file is written back to it. Until
+// then both may hold what was deleted.
 void HistoryStore::endReclaim()
 {
-    m_reclaimTimer.stop();
-    exec(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE)"));
+    // Another program reading the database isn't an error but a result: 1.
+    if (pragma(QStringLiteral("wal_checkpoint(TRUNCATE)")) != 0)
+        m_reclaimTimer.start(ReclaimRetryMs);
+    else
+        m_reclaimTimer.stop();
 }
 
-// All that is left at once, as the app is quitting. After "Clear all" it is
-// much quicker to copy the little that is kept than to free page by page.
+// What is left when the app quits. After "Clear all" it is much quicker to
+// copy the little that is kept than to free page by page.
 void HistoryStore::finishReclaim()
 {
+    const QDeadlineTimer deadline(ReclaimQuitMs);
     const qint64 freePages = pragma(QStringLiteral("freelist_count"));
-    if (freePages * 2 > pragma(QStringLiteral("page_count")) && exec(QStringLiteral("VACUUM")))
-        endReclaim();
-    while (m_reclaimTimer.isActive())
-        reclaimStep();
+    const qint64 kept = pragma(QStringLiteral("page_count")) - freePages;
+    if (freePages > kept && kept < VacuumMaxPages) {
+        exec(QStringLiteral("PRAGMA busy_timeout = 0"));
+        exec(QStringLiteral("VACUUM"));
+    }
+    do {
+        reclaimStep(); // also checkpoints once nothing is left
+    } while (m_reclaimTimer.isActive() && m_reclaimTimer.interval() == ReclaimPauseMs
+             && !deadline.hasExpired());
 }

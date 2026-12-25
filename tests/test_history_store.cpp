@@ -2,6 +2,7 @@
 
 #include <QBuffer>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QRandomGenerator>
 #include <QSignalSpy>
 #include <QSqlDatabase>
@@ -600,6 +601,99 @@ private slots:
                                                                                : 5);
     }
 
+    // Too little to free a whole page.
+    void aShortDeletedTextLeavesTheFile_data()
+    {
+        QTest::addColumn<bool>("clear");
+        QTest::newRow("clear") << true;
+        QTest::newRow("remove") << false;
+    }
+
+    void aShortDeletedTextLeavesTheFile()
+    {
+        QFETCH(bool, clear);
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        store.addText(QStringLiteral("my-password"));
+        QVERIFY(onDisk("my-password"));
+        if (clear)
+            store.clearUnpinned();
+        else
+            store.remove(store.items().constFirst().id);
+        QTRY_VERIFY(!onDisk("my-password"));
+    }
+
+    void waitsForAnotherReader()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        store.addText(QStringLiteral("my-password"));
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("reader"));
+            db.setDatabaseName(m_dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.transaction());
+            QSqlQuery query(db);
+            QVERIFY(query.exec(QStringLiteral("SELECT content FROM items")) && query.next());
+            QElapsedTimer timer;
+            timer.start();
+            store.clearUnpinned();
+            QTest::qWait(200);
+            QVERIFY(timer.elapsed() < 1500); // the app isn't held up
+            QVERIFY(onDisk("my-password"));
+            query.finish();
+            db.rollback();
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("reader"));
+        QTRY_VERIFY(!onDisk("my-password"));
+    }
+
+    // The reader made the store wait; a delete then, or quitting, must not.
+    void deletesWhileWaitingForAReader_data()
+    {
+        QTest::addColumn<bool>("quit");
+        QTest::newRow("keeps running") << false;
+        QTest::newRow("quits") << true;
+    }
+
+    void deletesWhileWaitingForAReader()
+    {
+        QFETCH(bool, quit);
+        auto store = std::make_unique<HistoryStore>(m_dbPath);
+        QVERIFY(store->open());
+        // More is kept than deleted, and it takes several steps.
+        for (quint32 i = 0; i < 4; ++i)
+            store->addImage(noiseImage(1000, 1000, i));
+        for (qint64 id : {store->items().at(0).id, store->items().at(1).id, store->items().at(2).id})
+            store->setPinned(id, true);
+        const QString secret = QStringLiteral("a-secret-nobody-may-find ").repeated(20'000);
+        for (int i = 0; i < 12; ++i)
+            store->addText(QString::number(i) + secret);
+        store->addText(QStringLiteral("first"));
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("reader"));
+            db.setDatabaseName(m_dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.transaction());
+            QSqlQuery query(db);
+            QVERIFY(query.exec(QStringLiteral("SELECT id FROM items")) && query.next());
+            store->remove(store->items().constFirst().id);
+            QTest::qWait(100); // now it waits
+            query.finish();
+            db.rollback();
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("reader"));
+        store->clearUnpinned(ClipItem::Kind::Text);
+        if (quit) {
+            store.reset();
+            QVERIFY(!onDisk("a-secret-nobody-may-find"));
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(!onDisk("a-secret-nobody-may-find"), 1500); // not 2 s per step
+        }
+    }
+
     // The VACUUM that switches an old database over may fail (disk full).
     void worksWithoutAutoVacuum()
     {
@@ -683,6 +777,16 @@ private slots:
     }
 
 private:
+    bool onDisk(const char *text) const
+    {
+        for (const char *suffix : {"", "-wal"}) {
+            QFile file(m_dbPath + QLatin1String(suffix));
+            if (file.open(QIODevice::ReadOnly) && file.readAll().contains(text))
+                return true;
+        }
+        return false;
+    }
+
     // On a connection of its own, while no store is open.
     void sql(const QStringList &statements)
     {

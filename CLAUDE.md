@@ -199,15 +199,15 @@ mutation. Rules:
 - Deletes that may be big (clear, a lower limit) run between `startBigDelete()` and `endBigDelete()`:
   SQLite's `secure_delete` writes zeros over deleted data, which takes seconds for many images, so
   they use `FAST` and then give back every free page, which removes the data from the file too.
-- `reclaimSpace()` runs after every delete. With `auto_vacuum = INCREMENTAL` freed pages stay
-  in the file and are reused; once at least `ReclaimMinPages` (1024) and a quarter of the file
-  are free, it gives them back with `PRAGMA incremental_vacuum`. Qt's driver steps a
-  column-less statement only once per `exec()`, and each step frees one page, so it is run
-  once per page. `reclaimStep()` does 512 pages (2 MiB) per transaction from a timer, as all at once
-  froze the app for seconds. `endReclaim()` then truncates the WAL file: only that shrinks the database
-  file, which holds the deleted data until then. Quitting finishes the rest (`finishReclaim()`), and
-  `open()` carries on after a crash. None of this runs without INCREMENTAL (`m_canReclaim`), or the
-  timer would never end.
+- `reclaimSpace()` gives free pages back to the disk (`auto_vacuum = INCREMENTAL`): all of them after
+  the user deletes something; after an automatic prune only once at least `ReclaimMinPages` (1024) and
+  a quarter of the file are free, as free pages are reused. `reclaimStep()` does 512 pages (2 MiB) per
+  transaction from a timer, as all at once froze the app for seconds. Qt's driver steps a column-less
+  statement only once per `exec()`, and each step frees one page, so it is run once per page.
+- `endReclaim()` then truncates the WAL file: until that is written back, both files hold the deleted
+  data. A step that is blocked (another program uses the database, or the disk is full) is tried again
+  every 2 s and never waits; a new delete goes on at once. Quitting finishes what it can
+  in about 1.5 s (`finishReclaim()`; an update waits only a few seconds), `open()` does the rest.
 - `items()` returns everything ordered `created_at DESC, id DESC`. Pinned items are **not**
   sorted to the top; they keep their place by time.
 
@@ -315,7 +315,7 @@ delete history by accident, because lowering a limit prunes the store for good:
   on Close, not on a limit. While "Reset to default" has the focus an edit waits: a reset replaces
   it, moving on without one saves it (`eventFilter`).
 - `LimitBox` turns a number above the maximum into the maximum: `QSpinBox` refuses the last digit, so
-  typing 2000 would leave 200.
+  typing 2000 (or 20,000) would leave 200.
 - A limit in the file above the usual range raises the box's maximum; showing it capped would make
   the next small edit prune down to the cap.
 - The store may use a higher limit than the window shows: everything is kept while the file holds

@@ -197,6 +197,8 @@ private slots:
         QTest::addColumn<int>("value");
         QTest::newRow("too high") << "2000" << 1000;
         QTest::newRow("far too high") << "99999999999" << 1000;
+        QTest::newRow("grouped") << "20,000" << 1000;
+        QTest::newRow("grouped, five digits") << "12,000" << 1000;
         QTest::newRow("highest") << "1000" << 1000;
         QTest::newRow("usual") << "250" << 250;
         QTest::newRow("too low") << "0" << 500; // back to the one before
@@ -215,6 +217,7 @@ private slots:
         QSpinBox *box = maxItemsBox(window);
         box->setFocus();
         box->selectAll();
+        box->setLocale(QLocale(QLocale::English, QLocale::UnitedStates));
         QTest::keyClicks(box, typed);
         window.close();
         QCOMPARE(box->value(), value);

@@ -294,7 +294,10 @@ private:
     bool isAbove(const QString &text) const
     {
         bool ok = false;
-        const qlonglong number = locale().toLongLong(text.trimmed(), &ok);
+        // QSpinBox reads 20,0 (on the way to 20,000) as 200.
+        QString digits = text.trimmed();
+        digits.remove(locale().groupSeparator());
+        const qlonglong number = locale().toLongLong(digits, &ok);
         return ok && number > maximum();
     }
 };
