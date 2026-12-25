@@ -653,6 +653,7 @@ bool PopupWindow::event(QEvent *event)
         fitWidth();
         m_delegate->clearCache();
         m_list->doItemsLayout();
+        emit systemFontChanged();
     }
     return QWidget::event(event);
 }

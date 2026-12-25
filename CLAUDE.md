@@ -301,7 +301,7 @@ A form for every setting in the table below, plus "Reset to default". It only sh
 (`setValues(AppSettings)`, signals blocked) and reports edits (`changed(key, value)`). It must never
 delete history by accident, because lowering a limit prunes the store for good:
 - The limit boxes report on `editingFinished` (Enter, leaving the box, closing the window), not on
-  each step, and ignore the wheel altogether (no focus from it either). `present()` puts the focus
+  each step. All controls ignore the wheel (no focus from it either); it scrolls the form. `present()` puts the focus
   on Close, not on a limit. While "Reset to default" has the focus an edit waits: a reset replaces
   it, moving on without one saves it (`eventFilter`).
 - A limit in the file above the usual range raises the box's maximum; showing it capped would make
@@ -315,7 +315,10 @@ delete history by accident, because lowering a limit prunes the store for good:
 It shows the look it sets: `setTextFont()` and `setOpacity()` get the same values as the popup's.
 The font is used only by `CardExample`, one sample card painted by the popup's `ItemDelegate`, of
 fixed height. Don't set it on the window: the window would outgrow small screens, and the font
-size arrows would move away from the pointer. The opacity is the window's own background.
+size arrows would move away from the pointer. `fitToScreen()` opens the window at its full height, or
+at the screen's with the form scrolling above the buttons. When the system font changes, the window
+fits itself again and `PopupWindow::systemFontChanged` makes the daemon apply the text font anew
+(`applyFont()`). The opacity is the window's own background.
 Colours come from `paletteFor(Theme::colors())`; `applyTheme()` sweeps the new ones in with
 `ThemeWipe` when the window is visible (its picture of the old theme is taken with the old palette
 switched back on, as painting code uses `Theme::colors()`). `WindowStyle` (Fusion) is set on every

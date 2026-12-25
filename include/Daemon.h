@@ -60,6 +60,7 @@ private:
     void setUpShortcutsOnce();
     // Reads the look and paste settings and applies them.
     void applyLook();
+    void applyFont();
     void applyMaxItems();
     void applyMaxImages();
     void setDark(bool dark);

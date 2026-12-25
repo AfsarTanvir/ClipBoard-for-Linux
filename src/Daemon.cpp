@@ -253,6 +253,7 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     connect(&m_popup, &PopupWindow::removeRequested, &m_store, &HistoryStore::remove);
     connect(&m_popup, &PopupWindow::clearRequested, this, &Daemon::clear);
     connect(&m_popup, &PopupWindow::settingsRequested, this, &Daemon::ShowSettings);
+    connect(&m_popup, &PopupWindow::systemFontChanged, this, &Daemon::applyFont);
 
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(SaveDelayMs);
@@ -456,10 +457,17 @@ void Daemon::applyLook()
         setDark(mode == Theme::Mode::Dark);
     }
     const int opacity = opacitySetting();
-    const QFont font = Theme::font(QApplication::font(), fontFamilySetting(), fontSizeSetting());
     m_popup.setOpacity(opacity);
-    m_popup.setTextFont(font);
     m_settingsWindow.setOpacity(opacity);
+    applyFont();
+}
+
+// Also when the system font changes: the settings may leave the family or
+// the size to it.
+void Daemon::applyFont()
+{
+    const QFont font = Theme::font(QApplication::font(), fontFamilySetting(), fontSizeSetting());
+    m_popup.setTextFont(font);
     m_settingsWindow.setTextFont(font);
 }
 

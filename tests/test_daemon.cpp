@@ -1,5 +1,6 @@
 #include "Daemon.h"
 #include "HistoryStore.h"
+#include "PopupWindow.h"
 #include "SettingsWindow.h"
 #include "Theme.h"
 
@@ -9,8 +10,10 @@
 #include <QDBusVariant>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QListView>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSpinBox>
 #include <QTemporaryDir>
@@ -245,6 +248,26 @@ private slots:
         QCOMPARE(itemCount(), qMin(30, limit));
         if (!answer.isEmpty())
             QCOMPARE(settingsWindow()->findChildren<QSpinBox *>().at(0)->value(), limit);
+    }
+
+    // Size and family are left to the system by default.
+    void copiedTextFollowsTheSystemFont()
+    {
+        const QFont system = QApplication::font();
+        const auto restore = qScopeGuard([&system] { QApplication::setFont(system); });
+        Daemon daemon(m_dbPath);
+        QVERIFY(daemon.start());
+        QListView *list = nullptr;
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            if (qobject_cast<PopupWindow *>(widget))
+                list = widget->findChild<QListView *>();
+        }
+        QVERIFY(list);
+        QFont big = system;
+        big.setPointSize(17);
+        QApplication::setFont(big);
+        QTRY_COMPARE(list->font().pointSize(), 17);
+        QCOMPARE(settingsWindow()->findChild<QWidget *>(QStringLiteral("example"))->font().pointSize(), 17);
     }
 
     void settingsWindowFollowsTheLook()

@@ -12,6 +12,7 @@
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QEvent>
+#include <QFocusEvent>
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QFormLayout>
@@ -29,6 +30,9 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QRegularExpression>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QStyle>
@@ -61,6 +65,7 @@ void selectData(QComboBox *box, const QString &value)
 constexpr int WipeMs = 450;
 constexpr int MaxVisibleFonts = 14;
 constexpr int MinWindowWidth = 400; // the popup's, so the example wraps text like it
+constexpr int TitleBarHeight = 48; // left free on small screens
 constexpr int ExampleRadius = 6;
 constexpr qreal TallLineHeight = 1.5; // of the font size
 
@@ -217,6 +222,11 @@ public:
         item->setData(QDateTime(QDate(9999, 1, 1), QTime(0, 0)).toMSecsSinceEpoch(),
                       HistoryModel::CreatedAtRole);
         m_items.appendRow(item);
+        fitHeight();
+    }
+
+    void fitHeight()
+    {
         // The biggest size, or the system's if that is even bigger, with room
         // for fonts that have taller lines than the system font.
         QFont biggest = Theme::font(QApplication::font(), QString(), Theme::MaxFontSize);
@@ -337,11 +347,26 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     m_close = buttons->button(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::rejected, this, &QWidget::hide);
 
+    // Scrolls on a screen too small for it (see fitToScreen); the buttons
+    // always show.
+    auto *content = new QWidget;
+    auto *contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->addWidget(historyBox);
+    contentLayout->addWidget(pastingBox);
+    contentLayout->addWidget(appearanceBox);
+    contentLayout->addStretch();
+    m_scroll = new QScrollArea;
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setFocusPolicy(Qt::NoFocus);
+    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->setWidgetResizable(true);
+    m_scroll->setWidget(content);
+    // The window paints the background, which may be translucent.
+    m_scroll->viewport()->setAutoFillBackground(false);
+    content->setAutoFillBackground(false);
     auto *layout = new QVBoxLayout(this);
-    layout->addWidget(historyBox);
-    layout->addWidget(pastingBox);
-    layout->addWidget(appearanceBox);
-    layout->addStretch();
+    layout->addWidget(m_scroll, 1);
     layout->addWidget(buttons);
 
     // Lowering a limit deletes history, so it is saved only once the edit is
@@ -353,10 +378,13 @@ SettingsWindow::SettingsWindow(QWidget *parent)
             if (focusWidget() != m_reset)
                 reportLimits();
         });
-        box->setFocusPolicy(Qt::StrongFocus); // not by the wheel
-        box->installEventFilter(this);
     }
     m_reset->installEventFilter(this);
+    for (QWidget *control : std::initializer_list<QWidget *>{m_maxItems, m_maxImages, m_autoPaste, m_pasteKeys,
+                                                             m_theme, m_opacity, m_fontFamily, m_fontSize}) {
+        control->setFocusPolicy(Qt::StrongFocus); // not by the wheel
+        control->installEventFilter(this);
+    }
 
     // One style for the whole window: the desktop's style ignores parts of the
     // palette (the system's highlight in lists), so the theme wouldn't hold.
@@ -370,9 +398,7 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     for (QWidget *child : findChildren<QWidget *>())
         child->setStyle(m_style);
 
-    // As wide as its longest text, so the slider doesn't move with it.
-    m_opacityLabel->setMinimumWidth(
-        m_opacityLabel->fontMetrics().horizontalAdvance(percent(Theme::MaxOpacity)) + 4);
+    fitToFont();
     m_wipe = new ThemeWipe(this);
     applyTheme();
     connect(m_autoPaste, &QCheckBox::toggled, this, [this](bool on) {
@@ -457,6 +483,66 @@ void SettingsWindow::setOpacity(int percent)
     update();
 }
 
+void SettingsWindow::fitToFont()
+{
+    // As wide as its longest text, so the slider doesn't move with it.
+    m_opacityLabel->setMinimumWidth(
+        m_opacityLabel->fontMetrics().horizontalAdvance(percent(Theme::MaxOpacity)) + 4);
+    m_example->fitHeight();
+}
+
+// Shows everything if the screen has the room. Qt opens windows at most two
+// thirds of the screen high, and the layout's own minimum leaves out wrapped
+// lines, so it is set here.
+void SettingsWindow::fitToScreen()
+{
+    QWidget *content = m_scroll->widget();
+    const QMargins margins = layout()->contentsMargins();
+    const int sides = margins.left() + margins.right();
+    const int buttons = m_close->parentWidget()->sizeHint().height();
+    const int around = margins.top() + layout()->spacing() + buttons + margins.bottom();
+    const int available = screen()->availableGeometry().height() - TitleBarHeight;
+
+    // Layouts pass a changed size on later; it is needed now.
+    for (QGroupBox *box : content->findChildren<QGroupBox *>()) {
+        box->layout()->activate();
+        box->updateGeometry();
+    }
+    content->layout()->activate();
+
+    int width = qMax(MinWindowWidth, content->minimumSizeHint().width() + sides);
+    width = qMax(width, m_close->parentWidget()->minimumSizeHint().width() + sides);
+    int height = content->layout()->totalHeightForWidth(width - sides) + around;
+    const bool scrolls = height > available;
+    // Not "as needed" otherwise: it would show for a moment while opening.
+    m_scroll->setVerticalScrollBarPolicy(scrolls ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+    if (scrolls) {
+        height = available;
+        width += m_scroll->verticalScrollBar()->sizeHint().width();
+    }
+    setMinimumSize(width, height);
+    // It may have been bigger, on a bigger screen.
+    if (this->height() > available)
+        resize(this->width(), available);
+}
+
+bool SettingsWindow::event(QEvent *event)
+{
+    // The system font changed. Later, once the controls have it too.
+    if (event->type() == QEvent::ApplicationFontChange) {
+        QTimer::singleShot(0, this, [this] {
+            fitToFont();
+            fitToScreen();
+            resize(minimumSize());
+            // It grew downwards: keep the buttons on the screen.
+            const int below = geometry().bottom() - screen()->availableGeometry().bottom();
+            if (isVisible() && below > 0)
+                move(x(), y() - below);
+        });
+    }
+    return QWidget::event(event);
+}
+
 void SettingsWindow::reportLimits()
 {
     const auto report = [this](const QSpinBox *box, int *saved, const QString &key) {
@@ -483,11 +569,23 @@ bool SettingsWindow::eventFilter(QObject *watched, QEvent *event)
     // focus too, but its answer isn't known yet.
     if (watched == m_reset && event->type() == QEvent::FocusOut && !m_question)
         reportLimits();
-    // The wheel never changes a history limit, even in the box being edited:
-    // closing the window saves what the boxes show, and that deletes history.
-    if (watched != m_reset && event->type() == QEvent::Wheel) {
-        event->ignore();
-        return true;
+    if (watched != m_reset) {
+        // The wheel scrolls the form and never changes a value it passes over.
+        // Above all not a history limit, even in the box being edited: closing
+        // the window saves what the boxes show, and that deletes history.
+        if (event->type() == QEvent::Wheel) {
+            event->ignore();
+            return true;
+        }
+        // The scroll area only does this for Tab pressed inside it, not on
+        // the buttons below. Not for a click, which would miss a form that
+        // moves, nor when the window gets the focus back.
+        if (event->type() == QEvent::FocusIn) {
+            const Qt::FocusReason reason = static_cast<QFocusEvent *>(event)->reason();
+            if (reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason
+                || reason == Qt::ShortcutFocusReason || reason == Qt::OtherFocusReason)
+                m_scroll->ensureWidgetVisible(static_cast<QWidget *>(watched));
+        }
     }
     return QWidget::eventFilter(watched, event);
 }
@@ -529,10 +627,7 @@ void SettingsWindow::present()
     // Not on the first box, a history limit: a stray key must not change it.
     if (!isVisible())
         m_close->setFocus();
-    // Qt opens windows at most two thirds of the screen high, and the layout's
-    // own minimum leaves out wrapped lines: the example would be cut off.
-    const int width = qMax(MinWindowWidth, minimumSizeHint().width());
-    setMinimumSize(width, layout()->totalHeightForWidth(width));
+    fitToScreen();
     show();
     raise();
     activateWindow();

@@ -8,6 +8,10 @@
 #include <QMap>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScopeGuard>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QSlider>
 #include <QSpinBox>
@@ -238,6 +242,7 @@ private slots:
         // All of it shows, also on a small screen.
         QVERIFY(example->parentWidget()->rect().contains(example->geometry()));
         QVERIFY(window.height() < 620);
+        QCOMPARE(window.findChild<QScrollArea *>()->verticalScrollBar()->maximum(), 0);
         const QSize size = window.size();
         const QSize hint = window.sizeHint();
         const QImage before = example->grab().toImage();
@@ -280,6 +285,90 @@ private slots:
                 }
             }
         }
+    }
+
+    void refitsWhenTheSystemFontChanges()
+    {
+        const QFont system = QApplication::font();
+        const auto restore = qScopeGuard([&system] { QApplication::setFont(system); });
+        SettingsWindow window;
+        window.present();
+        QTest::qWait(20);
+        QFont bigger = system;
+        bigger.setPointSize(12);
+        QApplication::setFont(bigger);
+        SettingsWindow fresh;
+        fresh.present();
+        // Not the width: QComboBox keeps its old minimum width, a few pixels less.
+        QTRY_COMPARE(window.height(), fresh.height());
+        QCOMPARE(window.findChild<QScrollArea *>()->verticalScrollBar()->maximum(), 0);
+        auto *example = window.findChild<QWidget *>(QStringLiteral("example"));
+        QTRY_VERIFY(example->parentWidget()->rect().contains(example->geometry()));
+    }
+
+    // Closed on a big screen, opened on a smaller one.
+    void reopensNoTallerThanTheScreen()
+    {
+        SettingsWindow window;
+        const int screenHeight = window.screen()->availableGeometry().height();
+        window.resize(500, screenHeight + 300);
+        window.present();
+        QVERIFY(window.height() <= screenHeight);
+        QCOMPARE(window.width(), 500);
+    }
+
+    // Changed in GNOME's settings while the app runs, to a size that needs
+    // more room than the screen has.
+    void fitsABigSystemFont()
+    {
+        const QFont system = QApplication::font();
+        const auto restore = qScopeGuard([&system] { QApplication::setFont(system); });
+        SettingsWindow window;
+        window.present();
+        QTest::qWait(20);
+        const QSize usual = window.size();
+        auto *example = window.findChild<QWidget *>(QStringLiteral("example"));
+        const int exampleHeight = example->height();
+        auto *bar = window.findChild<QScrollArea *>()->verticalScrollBar();
+
+        QFont big = system;
+        big.setPointSize(28);
+        QApplication::setFont(big);
+        QTRY_VERIFY(example->height() > exampleHeight);
+        QTRY_VERIFY(bar->maximum() > 0); // the rest can be reached
+        QTRY_VERIFY(window.geometry().bottom() <= window.screen()->availableGeometry().bottom());
+        QVERIFY(window.height() <= window.screen()->availableGeometry().height());
+        for (const QString &text : {QStringLiteral("Reset to default"), QStringLiteral("Close")}) {
+            const QPushButton *b = button(window, text);
+            QVERIFY(window.rect().contains(QRect(b->mapTo(&window, QPoint()), b->size())));
+        }
+
+        // The keyboard brings a control into view, the wheel only scrolls.
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        bar->setValue(0);
+        QSpinBox *fontSize = window.findChildren<QSpinBox *>().at(2);
+        fontSize->setFocus();
+        QVERIFY(bar->value() > 0);
+        button(window, QStringLiteral("Close"))->setFocus();
+        bar->setValue(0);
+        fontSize->setFocus(Qt::MouseFocusReason); // a click must not miss
+        QCOMPARE(bar->value(), 0);
+        QSignalSpy changed(&window, &SettingsWindow::changed);
+        for (QWidget *control : {static_cast<QWidget *>(window.findChild<QSlider *>()),
+                                 static_cast<QWidget *>(fontSize),
+                                 static_cast<QWidget *>(window.findChildren<QComboBox *>().at(1))}) {
+            for (const int delta : {-120, 120}) {
+                const QPointF middle = control->rect().center();
+                QWheelEvent wheel(middle, control->mapToGlobal(middle), QPoint(), QPoint(0, delta),
+                                  Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                QApplication::sendEvent(control, &wheel);
+            }
+        }
+        QCOMPARE(changed.count(), 0);
+
+        QApplication::setFont(system);
+        QTRY_COMPARE(window.size(), usual);
+        QCOMPARE(bar->maximum(), 0);
     }
 
     void showsTheChosenOpacity()

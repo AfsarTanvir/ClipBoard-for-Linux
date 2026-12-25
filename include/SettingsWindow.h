@@ -13,6 +13,7 @@ class QComboBox;
 class QLabel;
 class QMessageBox;
 class QPushButton;
+class QScrollArea;
 class QSlider;
 class QSpinBox;
 class ThemeWipe;
@@ -70,13 +71,17 @@ signals:
     void resetDeclined();
 
 protected:
+    bool event(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
 
 private:
     void reportLimits();
+    void fitToFont();
+    void fitToScreen();
 
     QStyle *m_style = nullptr;
+    QScrollArea *m_scroll = nullptr;
     QPushButton *m_reset = nullptr;
     QPushButton *m_close = nullptr;
     int m_opacityPercent = Theme::MaxOpacity;

@@ -46,6 +46,9 @@ public:
     void setTextFont(const QFont &font);
 
 signals:
+    // The desktop's font changed while running; the font given to
+    // setTextFont() may be based on it.
+    void systemFontChanged();
     void pasteRequested(qint64 id);
     void settingsRequested();
     void pinToggleRequested(qint64 id);
