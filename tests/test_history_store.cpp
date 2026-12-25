@@ -531,8 +531,61 @@ private slots:
         QVERIFY2(full > 1200, qPrintable(QString::number(full)));
 
         store.clearUnpinned();
-        const qint64 after = pragma(m_dbPath, QStringLiteral("page_count"));
-        QVERIFY2(after < full / 4, qPrintable(QStringLiteral("%1 -> %2").arg(full).arg(after)));
+        // In steps, so the app keeps responding meanwhile.
+        QVERIFY(pragma(m_dbPath, QStringLiteral("page_count")) > full / 2);
+        store.addText(QStringLiteral("copied meanwhile"));
+        QTRY_VERIFY(pragma(m_dbPath, QStringLiteral("page_count")) < full / 4);
+        QTRY_COMPARE(pragma(m_dbPath, QStringLiteral("freelist_count")), 0);
+        QCOMPARE(store.items().size(), 1);
+    }
+
+    // Big deletes skip SQLite's overwriting with zeros.
+    void deletedItemsLeaveTheFile_data()
+    {
+        QTest::addColumn<QString>("how");
+        for (const char *how : {"clear", "clear text", "lower limit", "remove"})
+            QTest::newRow(how) << QString::fromLatin1(how);
+    }
+
+    void deletedItemsLeaveTheFile()
+    {
+        QFETCH(QString, how);
+        const QString secret = QStringLiteral("a-secret-nobody-may-find ").repeated(2000);
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            store.addText(secret);
+            QThread::msleep(2);
+            for (int i = 0; i < 20; ++i)
+                store.addText(QString::number(i).repeated(3000));
+            if (how == QLatin1String("clear"))
+                store.clearUnpinned();
+            else if (how == QLatin1String("clear text"))
+                store.clearUnpinned(ClipItem::Kind::Text);
+            else if (how == QLatin1String("lower limit"))
+                store.setMaxUnpinned(5);
+            else
+                store.remove(store.items().constLast().id);
+            QTest::qWait(100);
+        } // closing empties the -wal file
+        QFile file(m_dbPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains("a-secret-nobody-may-find"));
+    }
+
+    void givesSpaceBackAfterQuittingHalfWay()
+    {
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            for (quint32 i = 0; i < 3; ++i)
+                store.addImage(noiseImage(1000, 800, i));
+            store.clearUnpinned();
+        }
+        QVERIFY(pragma(m_dbPath, QStringLiteral("freelist_count")) > 1000);
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        QTRY_COMPARE(pragma(m_dbPath, QStringLiteral("freelist_count")), 0);
     }
 
     void onlyTheUserCanReadIt_data()

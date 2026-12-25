@@ -196,11 +196,15 @@ mutation. Rules:
   are never pruned.
 - `clearUnpinned()` deletes every unpinned row, `clearUnpinned(kind)` only text or only
   images; `remove(id)` deletes one row, pinned or not.
+- Deletes that may be big (clear, a lower limit) run between `startBigDelete()` and `endBigDelete()`:
+  SQLite's `secure_delete` writes zeros over deleted data, which takes seconds for many images, so
+  they use `FAST` and then give back every free page, which removes the data from the file too.
 - `reclaimSpace()` runs after every delete. With `auto_vacuum = INCREMENTAL` freed pages stay
   in the file and are reused; once at least `ReclaimMinPages` (1024) and a quarter of the file
   are free, it gives them back with `PRAGMA incremental_vacuum`. Qt's driver steps a
   column-less statement only once per `exec()`, and each step frees one page, so it is run
-  once per free page inside one transaction.
+  once per page. `reclaimStep()` does 512 pages (2 MiB) per transaction from a timer, as all at once
+  froze the app for seconds; `open()` carries on if the app quit half-way.
 - `items()` returns everything ordered `created_at DESC, id DESC`. Pinned items are **not**
   sorted to the top; they keep their place by time.
 

@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QSize>
 #include <QString>
+#include <QTimer>
 
 struct ClipItem
 {
@@ -109,10 +110,14 @@ private:
     bool exec(const QString &sql);
     bool migrate();
     void prune();
-    void reclaimSpace();
+    void startBigDelete();
+    void endBigDelete();
+    void reclaimSpace(bool all = false);
+    void reclaimStep();
 
     QString m_dbPath;
     QString m_connectionName;
+    QTimer m_reclaimTimer; // runs while there is space to give back
     int m_maxUnpinned;
     int m_maxImages;
     qint64 m_clearedAt = 0; // last clearUnpinned(), ms since epoch
