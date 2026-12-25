@@ -3,7 +3,9 @@
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QSqlDatabase>
@@ -11,6 +13,8 @@
 #include <QSqlQuery>
 #include <QUuid>
 #include <QVariant>
+
+#include <utility>
 
 namespace {
 
@@ -28,6 +32,43 @@ constexpr char PngSignature[] = "\x89PNG\r\n\x1a\n";
 // Free pages are given back to the disk once there are at least this many
 // (4 MiB with SQLite's 4 KiB pages) and they are a quarter of the file.
 constexpr qint64 ReclaimMinPages = 1024;
+// How many go in one step, and the pause that lets the app work in between.
+constexpr int ReclaimStepPages = 512;
+constexpr int ReclaimPauseMs = 10;
+// Another program is reading the database: try again later.
+constexpr int ReclaimRetryMs = 2000;
+constexpr int MaxRetryMs = 10 * 60 * 1000; // doubles up to this
+// The file is rewritten once the user has stopped deleting, and only if that
+// is quick: at most 4 MiB kept while the app runs, 32 MiB when it quits.
+constexpr int RewriteDelayMs = 2000;
+constexpr qint64 RewriteMaxPages = 1024;
+constexpr qint64 QuitRewriteMaxPages = 8192;
+// How long quitting frees pages: updates and the install scripts wait 8 to
+// 15 s for the app to go. open() does the rest.
+constexpr int ReclaimQuitMs = 3000;
+
+// The history holds whatever was copied, so only the user may read it, also
+// where the home folder is open to others. SQLite gives its -wal and -shm
+// files the permissions of the database.
+void makePrivate(const QString &dbPath)
+{
+    constexpr QFile::Permissions PrivateFile = QFile::ReadOwner | QFile::WriteOwner;
+    const QString folder = QFileInfo(dbPath).absolutePath();
+    if (!QFile::setPermissions(folder, PrivateFile | QFile::ExeOwner))
+        qWarning("HistoryStore: cannot make %s private", qPrintable(folder));
+    if (!QFileInfo::exists(dbPath)) {
+        // Before SQLite makes it, readable by everyone.
+        QFile file(dbPath);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly, PrivateFile))
+            qWarning("HistoryStore: cannot create %s", qPrintable(dbPath));
+        return;
+    }
+    for (const char *suffix : {"", "-wal", "-shm"}) {
+        const QString file = dbPath + QLatin1String(suffix);
+        if (QFileInfo::exists(file) && !QFile::setPermissions(file, PrivateFile))
+            qWarning("HistoryStore: cannot make %s private", qPrintable(file));
+    }
+}
 
 bool isPng(const QByteArray &data)
 {
@@ -78,10 +119,16 @@ HistoryStore::HistoryStore(const QString &dbPath, int maxUnpinned, int maxImages
     , m_maxUnpinned(qMax(1, maxUnpinned))
     , m_maxImages(qMax(0, maxImages))
 {
+    connect(&m_reclaimTimer, &QTimer::timeout, this, &HistoryStore::reclaimStep);
+    m_rewriteTimer.setSingleShot(true);
+    connect(&m_rewriteTimer, &QTimer::timeout, this, &HistoryStore::rewrite);
 }
 
 HistoryStore::~HistoryStore()
 {
+    // What was deleted must not stay in the file until the next start.
+    if (m_reclaimTimer.isActive() || m_rewritePending)
+        finishReclaim();
     {
         QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
         if (db.isOpen())
@@ -93,6 +140,7 @@ HistoryStore::~HistoryStore()
 bool HistoryStore::open()
 {
     QDir().mkpath(QFileInfo(m_dbPath).absolutePath());
+    makePrivate(m_dbPath);
 
     QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
     db.setDatabaseName(m_dbPath);
@@ -108,9 +156,10 @@ bool HistoryStore::open()
     // deletes one; reclaimSpace() frees space only when there is a lot of it.
     // The WAL file is cut back to 4 MiB after checkpoints, so one large image
     // does not leave it big for as long as the app runs.
-    return exec(QStringLiteral("PRAGMA auto_vacuum = INCREMENTAL"))
+    const bool ok = exec(QStringLiteral("PRAGMA auto_vacuum = INCREMENTAL"))
         && exec(QStringLiteral("PRAGMA journal_mode=WAL"))
         && exec(QStringLiteral("PRAGMA journal_size_limit = 4194304"))
+        && exec(QStringLiteral("PRAGMA secure_delete = ON")) // Ubuntu's default
         && exec(QStringLiteral(
             "CREATE TABLE IF NOT EXISTS items ("
             "  id         INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -122,6 +171,11 @@ bool HistoryStore::open()
         && exec(QStringLiteral(
             "CREATE INDEX IF NOT EXISTS items_created_at ON items(created_at DESC)"))
         && migrate();
+    if (ok) {
+        m_canReclaim = pragma(QStringLiteral("auto_vacuum")) == 2;
+        reclaimSpace(true); // the app may have been killed half-way through it
+    }
+    return ok;
 }
 
 bool HistoryStore::migrate()
@@ -338,15 +392,17 @@ void HistoryStore::remove(qint64 id)
     query.prepare(QStringLiteral("DELETE FROM items WHERE id = ?"));
     query.addBindValue(id);
     query.exec();
-    reclaimSpace();
+    query.finish();
+    reclaimSpace(true);
     emit changed();
 }
 
 void HistoryStore::clearUnpinned()
 {
     m_clearedAt = QDateTime::currentMSecsSinceEpoch();
+    startBigDelete();
     exec(QStringLiteral("DELETE FROM items WHERE pinned = 0"));
-    reclaimSpace();
+    endBigDelete();
     emit changed();
 }
 
@@ -358,22 +414,28 @@ void HistoryStore::clearUnpinned(ClipItem::Kind kind)
     QSqlQuery query(QSqlDatabase::database(m_connectionName));
     query.prepare(QStringLiteral("DELETE FROM items WHERE pinned = 0 AND kind = ?"));
     query.addBindValue(images ? KindImage : KindText);
+    startBigDelete();
     query.exec();
-    reclaimSpace();
+    query.finish();
+    endBigDelete();
     emit changed();
 }
 
 void HistoryStore::setMaxUnpinned(int maxUnpinned)
 {
     m_maxUnpinned = qMax(1, maxUnpinned);
+    startBigDelete();
     prune();
+    endBigDelete();
     emit changed();
 }
 
 void HistoryStore::setMaxImages(int maxImages)
 {
     m_maxImages = qMax(0, maxImages);
+    startBigDelete();
     prune();
+    endBigDelete();
     emit changed();
 }
 
@@ -412,34 +474,135 @@ void HistoryStore::prune()
     reclaimSpace();
 }
 
-void HistoryStore::reclaimSpace()
+// SQLite overwrites deleted data with zeros, which takes seconds for many
+// images. A delete that may be big skips that and gives all free pages back
+// instead, so what was deleted doesn't stay in the file either.
+void HistoryStore::startBigDelete()
+{
+    if (m_canReclaim)
+        exec(QStringLiteral("PRAGMA secure_delete = FAST"));
+}
+
+void HistoryStore::endBigDelete()
+{
+    exec(QStringLiteral("PRAGMA secure_delete = ON"));
+    reclaimSpace(true);
+}
+
+qint64 HistoryStore::pragma(const QString &name) const
+{
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    return query.exec(QStringLiteral("PRAGMA ") + name) && query.next() ? query.value(0).toLongLong() : -1;
+}
+
+void HistoryStore::reclaimSpace(bool all)
 {
     // With auto_vacuum = INCREMENTAL, deleted pages stay in the file and are
     // reused. That keeps a full history (one image in, one out) from
-    // rewriting megabytes on every copy. Once a lot is free, e.g. after
-    // Clear all, it goes back to the disk.
-    QSqlDatabase db = QSqlDatabase::database(m_connectionName);
-    QSqlQuery query(db);
-    const auto pragma = [&query](const QString &name) {
-        return query.exec(QStringLiteral("PRAGMA ") + name) && query.next()
-            ? query.value(0).toLongLong()
-            : 0;
-    };
-    const qint64 freePages = pragma(QStringLiteral("freelist_count"));
-    const qint64 allPages = pragma(QStringLiteral("page_count"));
-    query.finish();
-    if (freePages < ReclaimMinPages || freePages * 4 < allPages)
-        return;
+    // rewriting megabytes on every copy, so then it waits until a lot is
+    // free. What the user deleted goes at once (all).
+    if (!all) {
+        if (m_reclaimTimer.isActive())
+            return;
+        const qint64 freePages = pragma(QStringLiteral("freelist_count"));
+        if (!m_canReclaim || freePages < ReclaimMinPages
+            || freePages * 4 < pragma(QStringLiteral("page_count")))
+            return;
+    }
+    m_retryMs = ReclaimRetryMs;
+    m_reclaimTimer.start(ReclaimPauseMs);
+    if (all) {
+        m_rewritePending = true;
+        m_rewriteTimer.start(RewriteDelayMs);
+    }
+}
 
+// Gives a few free pages back and leaves the rest to the timer: doing them
+// all at once held up the popup, the shortcuts and copies for seconds after
+// many images were deleted.
+void HistoryStore::reclaimStep()
+{
+    // Never waits for another program that uses the database: that would hold
+    // up the app.
+    exec(QStringLiteral("PRAGMA busy_timeout = 0"));
+    const qint64 before = pragma(QStringLiteral("freelist_count"));
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName);
     // incremental_vacuum frees one page per (column-less) row it returns,
     // and Qt's driver steps such a statement only once per exec(). So run it
-    // once per free page, in one transaction so it is quick.
-    if (!db.transaction())
-        return;
-    QSqlQuery vacuum(db);
-    vacuum.prepare(QStringLiteral("PRAGMA incremental_vacuum"));
-    for (qint64 page = 0; page < freePages && vacuum.exec(); ++page) {
+    // once per page, in one transaction so it is quick.
+    // Not in a database that couldn't be switched to INCREMENTAL (migrate()).
+    if (m_canReclaim && before > 0 && db.transaction()) {
+        QSqlQuery query(db);
+        query.prepare(QStringLiteral("PRAGMA incremental_vacuum"));
+        for (int page = 0; page < ReclaimStepPages && query.exec(); ++page) {
+        }
+        query.finish();
+        if (!db.commit())
+            db.rollback();
     }
-    vacuum.finish();
-    db.commit();
+    const qint64 left = pragma(QStringLiteral("freelist_count"));
+    if (left == 0 || !m_canReclaim)
+        endReclaim();
+    else if (left > 0 && left < before)
+        m_reclaimTimer.start(ReclaimPauseMs);
+    else
+        m_reclaimTimer.start(nextRetry()); // locked, or the disk is full or fails
+    exec(QStringLiteral("PRAGMA busy_timeout = 5000")); // Qt's default
+}
+
+// The file itself only changes when the WAL file is written back to it. Until
+// then both may hold what was deleted.
+void HistoryStore::endReclaim()
+{
+    // 1 = another program is reading the database, -1 = it failed.
+    if (pragma(QStringLiteral("wal_checkpoint(TRUNCATE)")) != 0)
+        m_reclaimTimer.start(nextRetry());
+    else
+        m_reclaimTimer.stop();
+}
+
+// Longer each time, as the trouble may last.
+int HistoryStore::nextRetry()
+{
+    return std::exchange(m_retryMs, qMin(m_retryMs * 2, MaxRetryMs));
+}
+
+// Moving rows between pages leaves pieces of them in the unused parts, which
+// only a rewrite of the whole file removes.
+void HistoryStore::rewrite()
+{
+    if (keptPages() > RewriteMaxPages)
+        return; // when quitting, perhaps
+    if (vacuum())
+        m_reclaimTimer.start(ReclaimPauseMs); // for its checkpoint
+    else
+        m_rewriteTimer.start(nextRetry());
+}
+
+bool HistoryStore::vacuum()
+{
+    exec(QStringLiteral("PRAGMA busy_timeout = 0"));
+    const bool ok = exec(QStringLiteral("VACUUM"));
+    exec(QStringLiteral("PRAGMA busy_timeout = 5000"));
+    if (ok)
+        m_rewritePending = false;
+    return ok;
+}
+
+qint64 HistoryStore::keptPages() const
+{
+    return pragma(QStringLiteral("page_count")) - pragma(QStringLiteral("freelist_count"));
+}
+
+// What is left when the app quits. Rewriting the file also gives back all
+// free pages.
+void HistoryStore::finishReclaim()
+{
+    const QDeadlineTimer deadline(ReclaimQuitMs);
+    if (m_rewritePending && keptPages() <= QuitRewriteMaxPages)
+        vacuum();
+    do {
+        reclaimStep(); // also checkpoints once nothing is left
+    } while (m_reclaimTimer.isActive() && m_reclaimTimer.interval() == ReclaimPauseMs
+             && !deadline.hasExpired());
 }

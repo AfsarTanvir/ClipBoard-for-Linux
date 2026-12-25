@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QSize>
 #include <QString>
+#include <QTimer>
 
 struct ClipItem
 {
@@ -109,10 +110,25 @@ private:
     bool exec(const QString &sql);
     bool migrate();
     void prune();
-    void reclaimSpace();
+    void startBigDelete();
+    void endBigDelete();
+    void reclaimSpace(bool all = false);
+    void reclaimStep();
+    void endReclaim();
+    void finishReclaim();
+    int nextRetry();
+    void rewrite();
+    bool vacuum();
+    qint64 keptPages() const;
+    qint64 pragma(const QString &name) const; // -1 if it fails
 
     QString m_dbPath;
     QString m_connectionName;
+    bool m_canReclaim = false; // the database has auto_vacuum = INCREMENTAL
+    bool m_rewritePending = false; // the user deleted something: leave no pieces
+    QTimer m_rewriteTimer;
+    int m_retryMs = 0;
+    QTimer m_reclaimTimer; // runs while there is space to give back
     int m_maxUnpinned;
     int m_maxImages;
     qint64 m_clearedAt = 0; // last clearUnpinned(), ms since epoch

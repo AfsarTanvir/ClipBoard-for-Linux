@@ -43,7 +43,8 @@
 
 namespace {
 
-constexpr int MaxItemsLimit = 10'000;
+// The popup lays out every card, so more would make it slow to open.
+constexpr int MaxItemsLimit = 1'000;
 constexpr int MaxImagesLimit = 500;
 constexpr int FocusRetryMs = 150;
 
@@ -270,6 +271,37 @@ private:
     ItemDelegate m_delegate;
 };
 
+// Takes a number above the maximum as the maximum. QSpinBox refuses the digit
+// that makes it too big: typing 2000 would leave 200, and that deletes items.
+class LimitBox : public QSpinBox
+{
+protected:
+    QValidator::State validate(QString &text, int &position) const override
+    {
+        const QValidator::State state = QSpinBox::validate(text, position);
+        return state == QValidator::Invalid && isAbove(text) ? QValidator::Intermediate : state;
+    }
+
+    void fixup(QString &text) const override
+    {
+        if (isAbove(text))
+            text = textFromValue(maximum());
+        else
+            QSpinBox::fixup(text);
+    }
+
+private:
+    bool isAbove(const QString &text) const
+    {
+        bool ok = false;
+        // QSpinBox reads 20,0 (on the way to 20,000) as 200.
+        QString digits = text.trimmed();
+        digits.remove(locale().groupSeparator());
+        const qlonglong number = locale().toLongLong(digits, &ok);
+        return ok && number > maximum();
+    }
+};
+
 SettingsWindow::SettingsWindow(QWidget *parent)
     : QWidget(parent, Qt::Window)
 {
@@ -278,10 +310,10 @@ SettingsWindow::SettingsWindow(QWidget *parent)
 
     // History. The spin boxes report a value only when it is finished (Enter,
     // leaving the box, the arrows): typing 50 must not first prune to 5.
-    m_maxItems = new QSpinBox;
+    m_maxItems = new LimitBox;
     m_maxItems->setRange(1, MaxItemsLimit);
     m_maxItems->setKeyboardTracking(false);
-    m_maxImages = new QSpinBox;
+    m_maxImages = new LimitBox;
     m_maxImages->setRange(0, MaxImagesLimit);
     m_maxImages->setSpecialValueText(QStringLiteral("Don't save images"));
     m_maxImages->setKeyboardTracking(false);
@@ -628,25 +660,36 @@ bool SettingsWindow::eventFilter(QObject *watched, QEvent *event)
 void SettingsWindow::askReset()
 {
     const AppSettings defaults;
-    if (m_question)
-        return;
-    auto *question = new QMessageBox(
-        QMessageBox::Warning, QStringLiteral("Reset to default"),
-        QStringLiteral("Reset all settings?"), QMessageBox::Cancel, this);
-    question->setInformativeText(
+    ask(QStringLiteral("Reset to default"), QStringLiteral("Reset all settings?"),
         QStringLiteral("This also sets the history limits back to %1 items and %2 images. Older "
                        "unpinned items above them are deleted and can't be brought back.")
             .arg(defaults.maxItems)
-            .arg(defaults.maxImages));
-    QPushButton *reset = question->addButton(QStringLiteral("Reset"), QMessageBox::DestructiveRole);
+            .arg(defaults.maxImages),
+        QStringLiteral("Reset"), &SettingsWindow::resetConfirmed, &SettingsWindow::resetDeclined);
+}
+
+void SettingsWindow::askDelete()
+{
+    ask(QStringLiteral("History limit"), QStringLiteral("Delete older items?"),
+        QStringLiteral("The history holds more than the new limit allows. Older unpinned items "
+                       "above it are deleted and can't be brought back."),
+        QStringLiteral("Delete"), &SettingsWindow::deleteConfirmed, &SettingsWindow::deleteDeclined);
+}
+
+void SettingsWindow::ask(const QString &title, const QString &text, const QString &details,
+                         const QString &action, void (SettingsWindow::*confirmed)(),
+                         void (SettingsWindow::*declined)())
+{
+    if (m_question)
+        return;
+    auto *question = new QMessageBox(QMessageBox::Warning, title, text, QMessageBox::Cancel, this);
+    question->setInformativeText(details);
+    QPushButton *accept = question->addButton(action, QMessageBox::DestructiveRole);
     question->setDefaultButton(QMessageBox::Cancel);
     m_question = question;
-    connect(question, &QMessageBox::finished, this, [this, question, reset] {
+    connect(question, &QMessageBox::finished, this, [this, question, accept, confirmed, declined] {
         m_question = nullptr;
-        if (question->clickedButton() == reset)
-            emit resetConfirmed();
-        else
-            emit resetDeclined();
+        emit (this->*(question->clickedButton() == accept ? confirmed : declined))();
     });
     // A window of its own, so it doesn't inherit these.
     question->setPalette(palette());

@@ -196,11 +196,22 @@ mutation. Rules:
   are never pruned.
 - `clearUnpinned()` deletes every unpinned row, `clearUnpinned(kind)` only text or only
   images; `remove(id)` deletes one row, pinned or not.
-- `reclaimSpace()` runs after every delete. With `auto_vacuum = INCREMENTAL` freed pages stay
-  in the file and are reused; once at least `ReclaimMinPages` (1024) and a quarter of the file
-  are free, it gives them back with `PRAGMA incremental_vacuum`. Qt's driver steps a
-  column-less statement only once per `exec()`, and each step frees one page, so it is run
-  once per free page inside one transaction.
+- Deletes that may be big (clear, a lower limit) run between `startBigDelete()` and `endBigDelete()`:
+  SQLite's `secure_delete` writes zeros over deleted data, which takes seconds for many images, so
+  they use `FAST` and then give back every free page, which removes the data from the file too.
+- `reclaimSpace()` gives free pages back to the disk (`auto_vacuum = INCREMENTAL`): all of them after
+  the user deletes something; after an automatic prune only once at least `ReclaimMinPages` (1024) and
+  a quarter of the file are free, as free pages are reused. `reclaimStep()` does 512 pages (2 MiB) per
+  transaction from a timer, as all at once froze the app for seconds. Qt's driver steps a column-less
+  statement only once per `exec()`, and each step frees one page, so it is run once per page.
+- `endReclaim()` then truncates the WAL file: until that is written back, both files hold the deleted
+  data. A step that is blocked (another program uses the database, or the disk is full) never waits; it
+  is tried again after 2 s, then ever later (`nextRetry()`). A new delete goes on at once.
+- Moving rows between pages leaves pieces of them in the unused parts, which nothing above clears. So
+  2 s after the user's last delete `rewrite()` runs `VACUUM`, if at most 4 MiB is kept (it blocks the
+  app); when quitting, if at most 32 MiB is. A bigger history may keep such pieces of deleted texts.
+- Quitting finishes what it can in about 3 s (`finishReclaim()`), `open()` does the rest. The .deb
+  scripts wait 15 s for the app to go, `stop-daemon.sh` 8 s.
 - `items()` returns everything ordered `created_at DESC, id DESC`. Pinned items are **not**
   sorted to the top; they keep their place by time.
 
@@ -240,6 +251,8 @@ empty-state label is filtered too, or keys would do nothing while a filter is em
 - `showPopup` always resets the filter to All, so card numbers match Ctrl+Alt+N.
 - It emits `pasteRequested`, `pinToggleRequested`, `removeRequested`, `clearRequested(filter)`
   and never touches the store itself.
+- While hidden, `setTextFont()` only remembers the font for `showPopup`: laying out a long history on
+  every font size step froze the app. For the same reason the settings window offers at most 1000 items.
 - `setTextFont()` is for the copied text, so only the list gets it (and the delegate keeps the info
   line at its usual size). The controls keep the system font: with a 20 pt setting they left room for
   two items. Both fonts are in the style sheet, which a styled widget needs; `event()` rebuilds it and
@@ -305,8 +318,14 @@ delete history by accident, because lowering a limit prunes the store for good:
   number may be half typed. `ShowSettings` doesn't refill an open window for the same reason. All controls ignore the wheel (no focus from it either); it scrolls the form. `present()` puts the focus
   on Close, not on a limit. While "Reset to default" has the focus an edit waits: a reset replaces
   it, moving on without one saves it (`eventFilter`).
+- `LimitBox` turns a number above the maximum into the maximum: `QSpinBox` refuses the last digit, so
+  typing 2000 (or 20,000) would leave 200.
 - A limit in the file above the usual range raises the box's maximum; showing it capped would make
   the next small edit prune down to the cap.
+- The store may use a higher limit than the window shows: everything is kept while the file holds
+  something that isn't a number, or it was changed by hand for the next start. A new limit that looks
+  like a raise but deletes items (`Daemon::deletesUnexpectedly`) waits in `m_heldLimits` for
+  `askDelete()`.
 - `Daemon::requestReset` has it ask first (`askReset()`) when the default limits are lower than the
   ones the store uses (`open()`, never `exec()`: the daemon must keep running). A limit not
   saved yet waits in `m_heldLimits`, so saving other edits meanwhile (`ShowSettings`, `Quit`) can't
@@ -403,7 +422,8 @@ if the name is taken, it logs "already running" and `main` exits with 1.
 `~/.local/share/clipboard-linux/history.db`, WAL mode with `journal_size_limit` 4 MiB (one
 large image must not leave the WAL file big), `auto_vacuum = INCREMENTAL` (FULL would move
 megabytes of other images on every commit that deletes one; `reclaimSpace()` shrinks the file
-once a lot is free), set up in `HistoryStore::open()`. Schema version 1
+once a lot is free), set up in `HistoryStore::open()`. Only the user can read the folder (0700) and the
+files (0600); `open()` also corrects installs from before 0.4.0. Schema version 1
 (`PRAGMA user_version`):
 
 ```sql

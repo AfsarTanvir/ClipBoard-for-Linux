@@ -170,6 +170,25 @@ private slots:
         }
     }
 
+    // Laying out a long history for every step of the font size takes long.
+    void hiddenPopupTakesTheFontWhenShown()
+    {
+        HistoryStore store(QString{});
+        HistoryModel model(&store);
+        PopupWindow popup(&model);
+        auto *list = popup.findChild<QListView *>();
+        popup.show();
+        popup.hide();
+        const int before = QFontInfo(list->font()).pixelSize();
+        const QFont big = Theme::font(QApplication::font(), QString(), Theme::MaxFontSize);
+        popup.setTextFont(big);
+        QCOMPARE(QFontInfo(list->font()).pixelSize(), before);
+        popup.showPopup();
+        QCOMPARE(QFontInfo(list->font()).pixelSize(), QFontInfo(big).pixelSize());
+        popup.setTextFont(QApplication::font()); // at once while it shows
+        QCOMPARE(QFontInfo(list->font()).pixelSize(), before);
+    }
+
     // setTextFont() does nothing for the font in use, so a new popup must
     // look like one that was given the default font again.
     void startsLaidOutForTheDefaultFont()

@@ -80,7 +80,8 @@ clipboard-linux-shortcuts uninstall     # give Super+V back to GNOME (run as you
 sudo apt remove clipboard-linux
 ```
 
-Your history stays in `~/.local/share/clipboard-linux`; delete that folder to remove it too.
+Your history stays in `~/.local/share/clipboard-linux`; delete that folder to remove it too. Do that
+also if you cleared a big history right before: the app may not have wiped all of it from the disk yet.
 
 ## Build from source
 
@@ -158,6 +159,7 @@ file by hand (restart the app afterwards):
 ```ini
 [history]
 maxItems=100         ; unpinned items to keep (minimum 1; not a number: all kept)
+                     ; the window offers up to 1000: far more make the popup slow to open
 maxImages=25         ; unpinned images to keep, also counted in maxItems
                      ; (0 = don't save images; not a number: none saved, none deleted)
 

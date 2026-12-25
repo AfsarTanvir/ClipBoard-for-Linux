@@ -81,6 +81,7 @@ private:
     void setFilter(Filter filter);
     void fitClearButton();
     void fitWidth();
+    void useTextFont();
     void stepFilter(int step);
     void restoreSelection();
     void updateEmptyState();
@@ -112,4 +113,5 @@ private:
     QTimer *m_unfocusedMove = nullptr; // running: lost the focus while moving
     QPropertyAnimation *m_fadeIn = nullptr;
     QFont m_font = QGuiApplication::font();
+    bool m_fontPending = false; // m_font waits until the popup is shown
 };
