@@ -629,25 +629,36 @@ bool SettingsWindow::eventFilter(QObject *watched, QEvent *event)
 void SettingsWindow::askReset()
 {
     const AppSettings defaults;
-    if (m_question)
-        return;
-    auto *question = new QMessageBox(
-        QMessageBox::Warning, QStringLiteral("Reset to default"),
-        QStringLiteral("Reset all settings?"), QMessageBox::Cancel, this);
-    question->setInformativeText(
+    ask(QStringLiteral("Reset to default"), QStringLiteral("Reset all settings?"),
         QStringLiteral("This also sets the history limits back to %1 items and %2 images. Older "
                        "unpinned items above them are deleted and can't be brought back.")
             .arg(defaults.maxItems)
-            .arg(defaults.maxImages));
-    QPushButton *reset = question->addButton(QStringLiteral("Reset"), QMessageBox::DestructiveRole);
+            .arg(defaults.maxImages),
+        QStringLiteral("Reset"), &SettingsWindow::resetConfirmed, &SettingsWindow::resetDeclined);
+}
+
+void SettingsWindow::askDelete()
+{
+    ask(QStringLiteral("History limit"), QStringLiteral("Delete older items?"),
+        QStringLiteral("The history holds more than the new limit allows. Older unpinned items "
+                       "above it are deleted and can't be brought back."),
+        QStringLiteral("Delete"), &SettingsWindow::deleteConfirmed, &SettingsWindow::deleteDeclined);
+}
+
+void SettingsWindow::ask(const QString &title, const QString &text, const QString &details,
+                         const QString &action, void (SettingsWindow::*confirmed)(),
+                         void (SettingsWindow::*declined)())
+{
+    if (m_question)
+        return;
+    auto *question = new QMessageBox(QMessageBox::Warning, title, text, QMessageBox::Cancel, this);
+    question->setInformativeText(details);
+    QPushButton *accept = question->addButton(action, QMessageBox::DestructiveRole);
     question->setDefaultButton(QMessageBox::Cancel);
     m_question = question;
-    connect(question, &QMessageBox::finished, this, [this, question, reset] {
+    connect(question, &QMessageBox::finished, this, [this, question, accept, confirmed, declined] {
         m_question = nullptr;
-        if (question->clickedButton() == reset)
-            emit resetConfirmed();
-        else
-            emit resetDeclined();
+        emit (this->*(question->clickedButton() == accept ? confirmed : declined))();
     });
     // A window of its own, so it doesn't inherit these.
     question->setPalette(palette());

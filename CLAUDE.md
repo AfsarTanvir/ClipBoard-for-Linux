@@ -313,6 +313,10 @@ delete history by accident, because lowering a limit prunes the store for good:
   it, moving on without one saves it (`eventFilter`).
 - A limit in the file above the usual range raises the box's maximum; showing it capped would make
   the next small edit prune down to the cap.
+- The store may use a higher limit than the window shows: everything is kept while the file holds
+  something that isn't a number, or it was changed by hand for the next start. A new limit that looks
+  like a raise but deletes items (`Daemon::deletesUnexpectedly`) waits in `m_heldLimits` for
+  `askDelete()`.
 - `Daemon::requestReset` has it ask first (`askReset()`) when the default limits are lower than the
   ones the store uses (`open()`, never `exec()`: the daemon must keep running). A limit not
   saved yet waits in `m_heldLimits`, so saving other edits meanwhile (`ShowSettings`, `Quit`) can't

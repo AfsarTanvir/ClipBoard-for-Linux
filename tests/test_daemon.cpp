@@ -40,6 +40,16 @@ SettingsWindow *settingsWindow()
     return nullptr;
 }
 
+void clickButton(QMessageBox *question, const QString &text)
+{
+    for (QPushButton *button : question->findChildren<QPushButton *>()) {
+        if (button->text().remove(QLatin1Char('&')) == text) {
+            button->click();
+            return;
+        }
+    }
+}
+
 } // namespace
 
 // Answers like the desktop portal on a light desktop.
@@ -114,7 +124,13 @@ private slots:
         QTest::qWait(SettleMs);
         QCOMPARE(itemCount(), 30);
 
+        // More than the file says, but less than the store keeps: it asks.
         emit window->changed(QStringLiteral("history/maxItems"), 10);
+        auto *question = window->findChild<QMessageBox *>();
+        QVERIFY(question);
+        QTest::qWait(SettleMs);
+        QCOMPARE(itemCount(), 30);
+        clickButton(question, QStringLiteral("Delete"));
         QTRY_COMPARE(itemCount(), 10);
     }
 
@@ -244,18 +260,70 @@ private slots:
             QTimer::singleShot(0, &daemon, &Daemon::Quit);
             QCoreApplication::exec();
         }
-        const auto buttons = answer.isEmpty() ? QList<QPushButton *>() : question->findChildren<QPushButton *>();
-        for (QPushButton *button : buttons) {
-            if (button->text().remove(QLatin1Char('&')) == answer) {
-                button->click();
-                break;
-            }
-        }
+        if (!answer.isEmpty())
+            clickButton(question, answer);
         QTest::qWait(SettleMs);
         QCOMPARE(QSettings().value(QStringLiteral("history/maxItems")).toInt(), limit);
         QCOMPARE(itemCount(), qMin(30, limit));
         if (!answer.isEmpty())
             QCOMPARE(settingsWindow()->findChildren<QSpinBox *>().at(0)->value(), limit);
+    }
+
+    // Looks like a raise, but the store keeps more than the window shows.
+    void raisingALimitAsksBeforeDeleting_data()
+    {
+        QTest::addColumn<QString>("inFile"); // when the app starts
+        QTest::addColumn<int>("byHand");     // while it runs, -1 = not
+        QTest::addColumn<int>("limit");
+        QTest::addColumn<QString>("answer"); // empty: no question expected
+        QTest::addColumn<int>("left");
+        QTest::newRow("typo, delete") << "1OO" << -1 << 2 << "Delete" << 2;
+        QTest::newRow("typo, cancel") << "1OO" << -1 << 2 << "Cancel" << 5;
+        QTest::newRow("typo, all fit") << "1OO" << -1 << 5 << "" << 5;
+        QTest::newRow("by hand, cancel") << "50" << 1 << 2 << "Cancel" << 5;
+        QTest::newRow("really lower") << "50" << -1 << 2 << "" << 2;
+    }
+
+    void raisingALimitAsksBeforeDeleting()
+    {
+        QFETCH(QString, inFile);
+        QFETCH(int, byHand);
+        QFETCH(int, limit);
+        QFETCH(QString, answer);
+        QFETCH(int, left);
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            store.clearUnpinned();
+            for (int i = 1; i <= 5; ++i) {
+                QImage image(8, 8, QImage::Format_RGB32);
+                image.fill(QColor(i * 20, 0, 0));
+                store.addImage(image);
+            }
+        }
+        const QString key = QStringLiteral("history/maxImages");
+        QSettings().setValue(key, inFile);
+        Daemon daemon(m_dbPath);
+        QVERIFY(daemon.start());
+        if (byHand >= 0)
+            QSettings().setValue(key, byHand);
+        const QString before = QSettings().value(key).toString();
+        daemon.ShowSettings();
+        QSpinBox *box = settingsWindow()->findChildren<QSpinBox *>().at(1);
+        box->setValue(limit);
+        settingsWindow()->close(); // saves it
+        auto *question = settingsWindow()->findChild<QMessageBox *>();
+        QCOMPARE(question != nullptr, !answer.isEmpty());
+        if (question) {
+            QTest::qWait(SettleMs);
+            QCOMPARE(itemCount(), 5);
+            QVERIFY(question->isVisible());
+            clickButton(question, answer);
+        }
+        QTest::qWait(SettleMs);
+        QCOMPARE(itemCount(), left);
+        QCOMPARE(QSettings().value(key).toString(),
+                 answer == QLatin1String("Cancel") ? before : QString::number(limit));
     }
 
     // Typed, then opened again from the popup's gear button or the app grid.
@@ -291,6 +359,7 @@ private slots:
         const auto restore = qScopeGuard([&system] { QApplication::setFont(system); });
         Daemon daemon(m_dbPath);
         QVERIFY(daemon.start());
+        daemon.Show(); // a hidden popup takes the font later
         QListView *list = nullptr;
         for (QWidget *widget : QApplication::topLevelWidgets()) {
             if (qobject_cast<PopupWindow *>(widget))

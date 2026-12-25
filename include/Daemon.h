@@ -74,6 +74,8 @@ private:
     void saveSettings();
     void requestReset();
     void declineReset();
+    bool deletesUnexpectedly(const QString &key, int limit) const;
+    void answerDelete(bool confirmed);
     void resetSettings();
 
     HistoryStore m_store;
@@ -91,6 +93,6 @@ private:
     QTimer m_saveTimer;
     bool m_quitting = false; // no more edits are saved
     QVariantMap m_unsaved; // edits waiting for m_saveTimer
-    QVariantMap m_heldLimits; // history limits waiting for the answer to a reset
+    QVariantMap m_heldLimits; // history limits waiting for an answer
     bool m_followSystem = false; // appearance/theme=system
 };

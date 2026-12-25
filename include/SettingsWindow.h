@@ -63,6 +63,9 @@ public:
     // Asks whether to reset although that deletes history, because it lowers
     // the history limits. resetConfirmed() or resetDeclined() is the answer.
     void askReset();
+    // The same for a new history limit that deletes items although it looks
+    // like a higher one. deleteConfirmed() or deleteDeclined() is the answer.
+    void askDelete();
 
 signals:
     // key is the settings file key, e.g. "history/maxItems".
@@ -70,6 +73,8 @@ signals:
     void resetRequested();
     void resetConfirmed();
     void resetDeclined();
+    void deleteConfirmed();
+    void deleteDeclined();
 
 protected:
     bool event(QEvent *event) override;
@@ -78,6 +83,8 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
+    void ask(const QString &title, const QString &text, const QString &details, const QString &action,
+             void (SettingsWindow::*confirmed)(), void (SettingsWindow::*declined)());
     void reportLimits();
     void fitToFont();
     void fitToScreen();
@@ -88,7 +95,7 @@ private:
     QPushButton *m_close = nullptr;
     int m_opacityPercent = Theme::MaxOpacity;
     ThemeWipe *m_wipe = nullptr;
-    QPointer<QMessageBox> m_question; // while askReset() waits for an answer
+    QPointer<QMessageBox> m_question; // while ask() waits for an answer
     bool m_windowLeft = false; // the focus went to another window or a menu
     int m_savedMaxItems = 0;
     int m_savedMaxImages = 0;

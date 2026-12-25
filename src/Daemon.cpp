@@ -22,6 +22,7 @@
 #include <QThreadPool>
 
 #include <functional>
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <utility>
@@ -358,6 +359,8 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     connect(&m_settingsWindow, &SettingsWindow::resetRequested, this, &Daemon::requestReset);
     connect(&m_settingsWindow, &SettingsWindow::resetConfirmed, this, &Daemon::resetSettings);
     connect(&m_settingsWindow, &SettingsWindow::resetDeclined, this, &Daemon::declineReset);
+    connect(&m_settingsWindow, &SettingsWindow::deleteConfirmed, this, [this] { answerDelete(true); });
+    connect(&m_settingsWindow, &SettingsWindow::deleteDeclined, this, [this] { answerDelete(false); });
 }
 
 bool Daemon::start()
@@ -632,11 +635,47 @@ AppSettings Daemon::currentSettings() const
     return values;
 }
 
+// Whether a new history limit deletes items although it is higher than the
+// one the window shows. The store may use a higher one than that: it keeps
+// everything while the file holds something that isn't a number, or the file
+// was changed by hand for the next start.
+bool Daemon::deletesUnexpectedly(const QString &key, int limit) const
+{
+    const bool images = key == QLatin1String("history/maxImages");
+    if (!images && key != QLatin1String("history/maxItems"))
+        return false;
+    const AppSettings shown = currentSettings();
+    if (limit <= (images ? shown.maxImages : shown.maxItems)
+        || limit >= (images ? m_store.maxImages() : m_store.maxUnpinned()))
+        return false;
+    const QList<ClipItem> items = m_store.items();
+    return std::count_if(items.begin(), items.end(), [images](const ClipItem &item) {
+        return !item.pinned && (!images || item.kind == ClipItem::Kind::Image);
+    }) > limit;
+}
+
+void Daemon::answerDelete(bool confirmed)
+{
+    if (m_quitting)
+        return;
+    const QVariantMap limits = std::exchange(m_heldLimits, {});
+    if (confirmed)
+        m_unsaved.insert(limits);
+    saveSettings();
+    m_settingsWindow.setValues(currentSettings());
+}
+
 // A slider sends many steps a second: save and apply once they pause.
 void Daemon::changeSetting(const QString &key, const QVariant &value)
 {
     if (m_quitting)
         return;
+    if (deletesUnexpectedly(key, value.toInt())) {
+        m_unsaved.remove(key);
+        m_heldLimits.insert(key, value);
+        m_settingsWindow.askDelete();
+        return;
+    }
     m_unsaved.insert(key, value);
     m_saveTimer.start();
 }
