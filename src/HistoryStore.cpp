@@ -14,6 +14,8 @@
 #include <QUuid>
 #include <QVariant>
 
+#include <utility>
+
 namespace {
 
 // Schema versions, kept in PRAGMA user_version:
@@ -35,10 +37,15 @@ constexpr int ReclaimStepPages = 512;
 constexpr int ReclaimPauseMs = 10;
 // Another program is reading the database: try again later.
 constexpr int ReclaimRetryMs = 2000;
-// Quitting takes no longer than about this: an update starts the new version
-// a few seconds after asking this one to quit. open() does the rest.
-constexpr int ReclaimQuitMs = 1500;
-constexpr qint64 VacuumMaxPages = 8192; // 32 MiB of kept items
+constexpr int MaxRetryMs = 10 * 60 * 1000; // doubles up to this
+// The file is rewritten once the user has stopped deleting, and only if that
+// is quick: at most 4 MiB kept while the app runs, 32 MiB when it quits.
+constexpr int RewriteDelayMs = 2000;
+constexpr qint64 RewriteMaxPages = 1024;
+constexpr qint64 QuitRewriteMaxPages = 8192;
+// How long quitting frees pages: updates and the install scripts wait 8 to
+// 15 s for the app to go. open() does the rest.
+constexpr int ReclaimQuitMs = 3000;
 
 // The history holds whatever was copied, so only the user may read it, also
 // where the home folder is open to others. SQLite gives its -wal and -shm
@@ -113,12 +120,14 @@ HistoryStore::HistoryStore(const QString &dbPath, int maxUnpinned, int maxImages
     , m_maxImages(qMax(0, maxImages))
 {
     connect(&m_reclaimTimer, &QTimer::timeout, this, &HistoryStore::reclaimStep);
+    m_rewriteTimer.setSingleShot(true);
+    connect(&m_rewriteTimer, &QTimer::timeout, this, &HistoryStore::rewrite);
 }
 
 HistoryStore::~HistoryStore()
 {
     // What was deleted must not stay in the file until the next start.
-    if (m_reclaimTimer.isActive())
+    if (m_reclaimTimer.isActive() || m_rewritePending)
         finishReclaim();
     {
         QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
@@ -483,7 +492,7 @@ void HistoryStore::endBigDelete()
 qint64 HistoryStore::pragma(const QString &name) const
 {
     QSqlQuery query(QSqlDatabase::database(m_connectionName));
-    return query.exec(QStringLiteral("PRAGMA ") + name) && query.next() ? query.value(0).toLongLong() : 0;
+    return query.exec(QStringLiteral("PRAGMA ") + name) && query.next() ? query.value(0).toLongLong() : -1;
 }
 
 void HistoryStore::reclaimSpace(bool all)
@@ -500,7 +509,12 @@ void HistoryStore::reclaimSpace(bool all)
             || freePages * 4 < pragma(QStringLiteral("page_count")))
             return;
     }
+    m_retryMs = ReclaimRetryMs;
     m_reclaimTimer.start(ReclaimPauseMs);
+    if (all) {
+        m_rewritePending = true;
+        m_rewriteTimer.start(RewriteDelayMs);
+    }
 }
 
 // Gives a few free pages back and leaves the rest to the timer: doing them
@@ -529,10 +543,10 @@ void HistoryStore::reclaimStep()
     const qint64 left = pragma(QStringLiteral("freelist_count"));
     if (left == 0 || !m_canReclaim)
         endReclaim();
-    else if (left < before)
+    else if (left > 0 && left < before)
         m_reclaimTimer.start(ReclaimPauseMs);
     else
-        m_reclaimTimer.start(ReclaimRetryMs); // locked, or the disk is full
+        m_reclaimTimer.start(nextRetry()); // locked, or the disk is full or fails
     exec(QStringLiteral("PRAGMA busy_timeout = 5000")); // Qt's default
 }
 
@@ -540,24 +554,53 @@ void HistoryStore::reclaimStep()
 // then both may hold what was deleted.
 void HistoryStore::endReclaim()
 {
-    // Another program reading the database isn't an error but a result: 1.
+    // 1 = another program is reading the database, -1 = it failed.
     if (pragma(QStringLiteral("wal_checkpoint(TRUNCATE)")) != 0)
-        m_reclaimTimer.start(ReclaimRetryMs);
+        m_reclaimTimer.start(nextRetry());
     else
         m_reclaimTimer.stop();
 }
 
-// What is left when the app quits. After "Clear all" it is much quicker to
-// copy the little that is kept than to free page by page.
+// Longer each time, as the trouble may last.
+int HistoryStore::nextRetry()
+{
+    return std::exchange(m_retryMs, qMin(m_retryMs * 2, MaxRetryMs));
+}
+
+// Moving rows between pages leaves pieces of them in the unused parts, which
+// only a rewrite of the whole file removes.
+void HistoryStore::rewrite()
+{
+    if (keptPages() > RewriteMaxPages)
+        return; // when quitting, perhaps
+    if (vacuum())
+        m_reclaimTimer.start(ReclaimPauseMs); // for its checkpoint
+    else
+        m_rewriteTimer.start(nextRetry());
+}
+
+bool HistoryStore::vacuum()
+{
+    exec(QStringLiteral("PRAGMA busy_timeout = 0"));
+    const bool ok = exec(QStringLiteral("VACUUM"));
+    exec(QStringLiteral("PRAGMA busy_timeout = 5000"));
+    if (ok)
+        m_rewritePending = false;
+    return ok;
+}
+
+qint64 HistoryStore::keptPages() const
+{
+    return pragma(QStringLiteral("page_count")) - pragma(QStringLiteral("freelist_count"));
+}
+
+// What is left when the app quits. Rewriting the file also gives back all
+// free pages.
 void HistoryStore::finishReclaim()
 {
     const QDeadlineTimer deadline(ReclaimQuitMs);
-    const qint64 freePages = pragma(QStringLiteral("freelist_count"));
-    const qint64 kept = pragma(QStringLiteral("page_count")) - freePages;
-    if (freePages > kept && kept < VacuumMaxPages) {
-        exec(QStringLiteral("PRAGMA busy_timeout = 0"));
-        exec(QStringLiteral("VACUUM"));
-    }
+    if (m_rewritePending && keptPages() <= QuitRewriteMaxPages)
+        vacuum();
     do {
         reclaimStep(); // also checkpoints once nothing is left
     } while (m_reclaimTimer.isActive() && m_reclaimTimer.interval() == ReclaimPauseMs

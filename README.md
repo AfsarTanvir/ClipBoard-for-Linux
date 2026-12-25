@@ -80,7 +80,8 @@ clipboard-linux-shortcuts uninstall     # give Super+V back to GNOME (run as you
 sudo apt remove clipboard-linux
 ```
 
-Your history stays in `~/.local/share/clipboard-linux`; delete that folder to remove it too.
+Your history stays in `~/.local/share/clipboard-linux`; delete that folder to remove it too. Do that
+also if you cleared a big history right before: the app may not have wiped all of it from the disk yet.
 
 ## Build from source
 

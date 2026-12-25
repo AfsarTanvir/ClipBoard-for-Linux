@@ -116,11 +116,18 @@ private:
     void reclaimStep();
     void endReclaim();
     void finishReclaim();
-    qint64 pragma(const QString &name) const;
+    int nextRetry();
+    void rewrite();
+    bool vacuum();
+    qint64 keptPages() const;
+    qint64 pragma(const QString &name) const; // -1 if it fails
 
     QString m_dbPath;
     QString m_connectionName;
     bool m_canReclaim = false; // the database has auto_vacuum = INCREMENTAL
+    bool m_rewritePending = false; // the user deleted something: leave no pieces
+    QTimer m_rewriteTimer;
+    int m_retryMs = 0;
     QTimer m_reclaimTimer; // runs while there is space to give back
     int m_maxUnpinned;
     int m_maxImages;

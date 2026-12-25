@@ -11,7 +11,10 @@
 #include <QTest>
 #include <QThread>
 
+#include <csignal>
 #include <memory>
+
+#include <sys/resource.h>
 
 namespace {
 
@@ -647,6 +650,50 @@ private slots:
         }
         QSqlDatabase::removeDatabase(QStringLiteral("reader"));
         QTRY_VERIFY(!onDisk("my-password"));
+    }
+
+    void triesAgainAfterAFailedWrite()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        QTest::qWait(100); // open() cleans up too
+        store.addText(QStringLiteral("my-password"));
+        store.remove(store.items().constFirst().id);
+        rlimit limit;
+        QCOMPARE(getrlimit(RLIMIT_FSIZE, &limit), 0);
+        const rlimit none{0, limit.rlim_max};
+        const auto old = std::signal(SIGXFSZ, SIG_IGN);
+        QCOMPARE(setrlimit(RLIMIT_FSIZE, &none), 0);
+        QTest::qWait(200);
+        setrlimit(RLIMIT_FSIZE, &limit);
+        std::signal(SIGXFSZ, old);
+        QVERIFY(onDisk("my-password"));
+        QTRY_VERIFY(!onDisk("my-password"));
+    }
+
+    // SQLite leaves copies of moved rows in the unused parts of pages.
+    void noPiecesOfDeletedTextsStay()
+    {
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        QRandomGenerator random(36); // rare: 1 of 60 seeds left pieces
+        const auto mark = [](int i) { return QStringLiteral("<%1>").arg(i, 4, 10, QLatin1Char('0')); };
+        for (int i = 0; i < 300; ++i)
+            store.addText(mark(i).repeated(random.bounded(50, 150)));
+        for (int i = 0; i < 30; ++i) {
+            const QList<ClipItem> items = store.items();
+            store.remove(items.at(random.bounded(int(items.size()))).id);
+        }
+        QTest::qWait(2500); // it waits until the user stops deleting
+        QFile file(m_dbPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray content = file.readAll();
+        QStringList kept;
+        for (const ClipItem &item : store.items())
+            kept << item.text.left(6);
+        QCOMPARE(kept.size(), 70);
+        for (int i = 200; i < 300; ++i) // the others went by themselves
+            QVERIFY2(kept.contains(mark(i)) || !content.contains(mark(i).toLatin1()), qPrintable(mark(i)));
     }
 
     // The reader made the store wait; a delete then, or quitting, must not.

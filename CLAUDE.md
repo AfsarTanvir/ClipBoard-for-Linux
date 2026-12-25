@@ -205,9 +205,13 @@ mutation. Rules:
   transaction from a timer, as all at once froze the app for seconds. Qt's driver steps a column-less
   statement only once per `exec()`, and each step frees one page, so it is run once per page.
 - `endReclaim()` then truncates the WAL file: until that is written back, both files hold the deleted
-  data. A step that is blocked (another program uses the database, or the disk is full) is tried again
-  every 2 s and never waits; a new delete goes on at once. Quitting finishes what it can
-  in about 1.5 s (`finishReclaim()`; an update waits only a few seconds), `open()` does the rest.
+  data. A step that is blocked (another program uses the database, or the disk is full) never waits; it
+  is tried again after 2 s, then ever later (`nextRetry()`). A new delete goes on at once.
+- Moving rows between pages leaves pieces of them in the unused parts, which nothing above clears. So
+  2 s after the user's last delete `rewrite()` runs `VACUUM`, if at most 4 MiB is kept (it blocks the
+  app); when quitting, if at most 32 MiB is. A bigger history may keep such pieces of deleted texts.
+- Quitting finishes what it can in about 3 s (`finishReclaim()`), `open()` does the rest. The .deb
+  scripts wait 15 s for the app to go, `stop-daemon.sh` 8 s.
 - `items()` returns everything ordered `created_at DESC, id DESC`. Pinned items are **not**
   sorted to the top; they keep their place by time.
 

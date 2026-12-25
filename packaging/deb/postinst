@@ -69,11 +69,12 @@ start_for_logged_in_users() {
             | grep -qE '^(DISPLAY|WAYLAND_DISPLAY)=' || continue
 
         # A running older version keeps the D-Bus name and would make the new
-        # one exit at once, so ask it to quit and wait up to 5 seconds.
+        # one exit at once, so ask it to quit and wait up to 15 seconds: it may
+        # still be wiping a big history that was just cleared.
         as_user "$user" gdbus call --session --timeout 2 --dest "$NAME" \
             --object-path /ClipboardLinux --method "$NAME.Quit" >/dev/null 2>&1 || true
         i=0
-        while [ "$i" -lt 25 ] && as_user "$user" gdbus call --session --timeout 1 \
+        while [ "$i" -lt 75 ] && as_user "$user" gdbus call --session --timeout 1 \
                 --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
                 --method org.freedesktop.DBus.NameHasOwner "$NAME" 2>/dev/null | grep -q true; do
             sleep 0.2
