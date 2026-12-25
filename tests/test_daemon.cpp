@@ -21,6 +21,7 @@
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 #include <limits>
 #include <memory>
@@ -238,9 +239,13 @@ private slots:
         QCOMPARE(itemCount(), 30); // nothing is deleted before the answer
         QCOMPARE(QSettings().value(QStringLiteral("appearance/opacity")).toInt(), 95);
 
-        if (answer.isEmpty())
-            daemon.Quit();
-        for (QPushButton *button : question->findChildren<QPushButton *>()) {
+        if (answer.isEmpty()) {
+            // Quitting closes the question, but only in a running event loop.
+            QTimer::singleShot(0, &daemon, &Daemon::Quit);
+            QCoreApplication::exec();
+        }
+        const auto buttons = answer.isEmpty() ? QList<QPushButton *>() : question->findChildren<QPushButton *>();
+        for (QPushButton *button : buttons) {
             if (button->text().remove(QLatin1Char('&')) == answer) {
                 button->click();
                 break;
@@ -251,6 +256,32 @@ private slots:
         QCOMPARE(itemCount(), qMin(30, limit));
         if (!answer.isEmpty())
             QCOMPARE(settingsWindow()->findChildren<QSpinBox *>().at(0)->value(), limit);
+    }
+
+    // Typed, then opened again from the popup's gear button or the app grid.
+    void openingSettingsAgainKeepsATypedLimit()
+    {
+        Daemon daemon(m_dbPath);
+        QVERIFY(daemon.start());
+        daemon.ShowSettings();
+        SettingsWindow *window = settingsWindow();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QSpinBox *box = window->findChildren<QSpinBox *>().at(0);
+        box->setFocus();
+        box->selectAll();
+        QTest::keyClicks(box, QStringLiteral("5"));
+        daemon.Show();
+        QTRY_VERIFY(!window->isActiveWindow());
+        daemon.ShowSettings();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::qWait(SettleMs);
+        QCOMPARE(itemCount(), 30);
+        QCOMPARE(box->text(), QStringLiteral("5"));
+        QVERIFY(box->hasFocus());
+        QTest::keyClicks(box, QStringLiteral("0"));
+        window->close();
+        QTRY_COMPARE(QSettings().value(QStringLiteral("history/maxItems")).toInt(), 50);
+        QCOMPARE(itemCount(), 30);
     }
 
     // Size and family are left to the system by default.

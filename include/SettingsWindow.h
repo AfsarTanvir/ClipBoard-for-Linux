@@ -74,6 +74,7 @@ signals:
 protected:
     bool event(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
 
 private:
@@ -88,6 +89,7 @@ private:
     int m_opacityPercent = Theme::MaxOpacity;
     ThemeWipe *m_wipe = nullptr;
     QPointer<QMessageBox> m_question; // while askReset() waits for an answer
+    bool m_windowLeft = false; // the focus went to another window or a menu
     int m_savedMaxItems = 0;
     int m_savedMaxImages = 0;
     QSpinBox *m_maxItems;

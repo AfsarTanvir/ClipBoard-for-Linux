@@ -89,6 +89,7 @@ private:
     bool m_updateFailed = false; // then the next try is in the browser
     bool m_autoPaste = true;
     QTimer m_saveTimer;
+    bool m_quitting = false; // no more edits are saved
     QVariantMap m_unsaved; // edits waiting for m_saveTimer
     QVariantMap m_heldLimits; // history limits waiting for the answer to a reset
     bool m_followSystem = false; // appearance/theme=system

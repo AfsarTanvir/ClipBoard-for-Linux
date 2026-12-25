@@ -229,6 +229,80 @@ private slots:
         QCOMPARE(changed.at(0).at(1).toInt(), 500);
     }
 
+    // Typing 50, interrupted after the 5: that must not delete history.
+    void typedLimitWaitsWhileAnotherWindowIsUsed_data()
+    {
+        QTest::addColumn<bool>("onReset");
+        QTest::newRow("in the box") << false;
+        QTest::newRow("on the reset button") << true;
+    }
+
+    void typedLimitWaitsWhileAnotherWindowIsUsed()
+    {
+        QFETCH(bool, onReset);
+        SettingsWindow window;
+        QSignalSpy changed(&window, &SettingsWindow::changed);
+        window.setValues(AppSettings());
+        window.present();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QSpinBox *box = maxItemsBox(window);
+        box->setFocus();
+        box->selectAll();
+        QTest::keyClicks(box, QStringLiteral("5"));
+        if (onReset)
+            button(window, QStringLiteral("Reset to default"))->setFocus();
+        QWidget other;
+        other.show();
+        other.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&other));
+        QTest::qWait(50);
+        QCOMPARE(changed.count(), 0);
+
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QCOMPARE(changed.count(), 0);
+        if (onReset) {
+            button(window, QStringLiteral("Close"))->setFocus(); // moving on saves it
+            QCOMPARE(changed.count(), 1);
+            return;
+        }
+        QVERIFY(box->hasFocus());
+        QTest::keyClicks(box, QStringLiteral("0"));
+        QTest::keyClick(box, Qt::Key_Return);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(changed.at(0).at(1).toInt(), 50);
+    }
+
+    void closingSavesTheTypedLimit_data()
+    {
+        QTest::addColumn<bool>("fromAnotherWindow");
+        QTest::newRow("active") << false;
+        QTest::newRow("another window is active") << true;
+    }
+
+    void closingSavesTheTypedLimit()
+    {
+        QFETCH(bool, fromAnotherWindow);
+        SettingsWindow window;
+        window.setValues(AppSettings());
+        QSignalSpy changed(&window, &SettingsWindow::changed);
+        window.present();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QSpinBox *box = maxItemsBox(window);
+        box->setFocus();
+        box->selectAll();
+        QTest::keyClicks(box, QStringLiteral("50"));
+        QWidget other;
+        if (fromAnotherWindow) {
+            other.show();
+            other.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&other));
+        }
+        window.close();
+        QTRY_COMPARE(changed.count(), 1);
+        QCOMPARE(changed.at(0).at(1).toInt(), 50);
+    }
+
     // The question takes the focus from the button; that isn't moving on.
     void typedLimitWaitsForTheAnswer()
     {
