@@ -204,7 +204,10 @@ mutation. Rules:
   are free, it gives them back with `PRAGMA incremental_vacuum`. Qt's driver steps a
   column-less statement only once per `exec()`, and each step frees one page, so it is run
   once per page. `reclaimStep()` does 512 pages (2 MiB) per transaction from a timer, as all at once
-  froze the app for seconds; `open()` carries on if the app quit half-way.
+  froze the app for seconds. `endReclaim()` then truncates the WAL file: only that shrinks the database
+  file, which holds the deleted data until then. Quitting finishes the rest (`finishReclaim()`), and
+  `open()` carries on after a crash. None of this runs without INCREMENTAL (`m_canReclaim`), or the
+  timer would never end.
 - `items()` returns everything ordered `created_at DESC, id DESC`. Pinned items are **not**
   sorted to the top; they keep their place by time.
 
@@ -311,6 +314,8 @@ delete history by accident, because lowering a limit prunes the store for good:
   number may be half typed. `ShowSettings` doesn't refill an open window for the same reason. All controls ignore the wheel (no focus from it either); it scrolls the form. `present()` puts the focus
   on Close, not on a limit. While "Reset to default" has the focus an edit waits: a reset replaces
   it, moving on without one saves it (`eventFilter`).
+- `LimitBox` turns a number above the maximum into the maximum: `QSpinBox` refuses the last digit, so
+  typing 2000 would leave 200.
 - A limit in the file above the usual range raises the box's maximum; showing it capped would make
   the next small edit prune down to the cap.
 - The store may use a higher limit than the window shows: everything is kept while the file holds

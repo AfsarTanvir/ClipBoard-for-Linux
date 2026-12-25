@@ -190,6 +190,36 @@ private slots:
         QCOMPARE(window.findChildren<QSpinBox *>().at(1)->value(), 2'000);
     }
 
+    // Not 200, which would delete history.
+    void tooHighALimitBecomesTheHighest_data()
+    {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<int>("value");
+        QTest::newRow("too high") << "2000" << 1000;
+        QTest::newRow("far too high") << "99999999999" << 1000;
+        QTest::newRow("highest") << "1000" << 1000;
+        QTest::newRow("usual") << "250" << 250;
+        QTest::newRow("too low") << "0" << 500; // back to the one before
+    }
+
+    void tooHighALimitBecomesTheHighest()
+    {
+        QFETCH(QString, typed);
+        QFETCH(int, value);
+        SettingsWindow window;
+        AppSettings values;
+        values.maxItems = 500;
+        window.setValues(values);
+        window.present();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QSpinBox *box = maxItemsBox(window);
+        box->setFocus();
+        box->selectAll();
+        QTest::keyClicks(box, typed);
+        window.close();
+        QCOMPARE(box->value(), value);
+    }
+
     void resetReplacesTheLimitBeingTyped()
     {
         SettingsWindow window;

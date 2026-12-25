@@ -114,9 +114,13 @@ private:
     void endBigDelete();
     void reclaimSpace(bool all = false);
     void reclaimStep();
+    void endReclaim();
+    void finishReclaim();
+    qint64 pragma(const QString &name) const;
 
     QString m_dbPath;
     QString m_connectionName;
+    bool m_canReclaim = false; // the database has auto_vacuum = INCREMENTAL
     QTimer m_reclaimTimer; // runs while there is space to give back
     int m_maxUnpinned;
     int m_maxImages;

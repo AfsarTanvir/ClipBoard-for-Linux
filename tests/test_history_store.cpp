@@ -10,6 +10,8 @@
 #include <QTest>
 #include <QThread>
 
+#include <memory>
+
 namespace {
 
 // A small image with a pattern, so different seeds give different pixels.
@@ -543,34 +545,79 @@ private slots:
     void deletedItemsLeaveTheFile_data()
     {
         QTest::addColumn<QString>("how");
-        for (const char *how : {"clear", "clear text", "lower limit", "remove"})
-            QTest::newRow(how) << QString::fromLatin1(how);
+        QTest::addColumn<bool>("quit"); // right away, or the app keeps running
+        for (const char *how : {"clear", "clear text", "lower limit"}) {
+            QTest::addRow("%s", how) << QString::fromLatin1(how) << false;
+            QTest::addRow("%s, quit", how) << QString::fromLatin1(how) << true;
+        }
+        QTest::newRow("remove, quit") << QStringLiteral("remove") << true;
     }
 
     void deletedItemsLeaveTheFile()
     {
         QFETCH(QString, how);
-        const QString secret = QStringLiteral("a-secret-nobody-may-find ").repeated(2000);
+        QFETCH(bool, quit);
+        const QString secret = QStringLiteral("a-secret-nobody-may-find ").repeated(20'000);
+        const auto secretsOnDisk = [this] {
+            qsizetype count = 0;
+            for (const char *suffix : {"", "-wal"}) {
+                QFile file(m_dbPath + QLatin1String(suffix));
+                if (file.open(QIODevice::ReadOnly))
+                    count += file.readAll().count("a-secret-nobody-may-find");
+            }
+            return count;
+        };
+        auto store = std::make_unique<HistoryStore>(m_dbPath);
+        QVERIFY(store->open());
+        for (int i = 0; i < 10; ++i)
+            store->addText(QString::number(i) + secret);
+        QThread::msleep(2);
+        for (int i = 0; i < 20; ++i)
+            store->addText(QString::number(i).repeated(3000));
+        QVERIFY(secretsOnDisk() > 100'000);
+        if (how == QLatin1String("clear")) {
+            store->clearUnpinned();
+        } else if (how == QLatin1String("clear text")) {
+            store->clearUnpinned(ClipItem::Kind::Text);
+        } else if (how == QLatin1String("lower limit")) {
+            store->setMaxUnpinned(5);
+        } else {
+            const QList<ClipItem> items = store->items();
+            for (const ClipItem &item : items) {
+                if (item.text.contains(secret))
+                    store->remove(item.id);
+            }
+        }
+        if (quit)
+            store.reset();
+        QTRY_COMPARE(secretsOnDisk(), 0);
+        if (quit) {
+            store = std::make_unique<HistoryStore>(m_dbPath);
+            QVERIFY(store->open());
+        }
+        QCOMPARE(store->items().size(), how.startsWith(QLatin1String("clear")) ? 0
+                                            : how == QLatin1String("remove")   ? 20
+                                                                               : 5);
+    }
+
+    // The VACUUM that switches an old database over may fail (disk full).
+    void worksWithoutAutoVacuum()
+    {
         {
             HistoryStore store(m_dbPath);
             QVERIFY(store.open());
-            store.addText(secret);
-            QThread::msleep(2);
-            for (int i = 0; i < 20; ++i)
-                store.addText(QString::number(i).repeated(3000));
-            if (how == QLatin1String("clear"))
-                store.clearUnpinned();
-            else if (how == QLatin1String("clear text"))
-                store.clearUnpinned(ClipItem::Kind::Text);
-            else if (how == QLatin1String("lower limit"))
-                store.setMaxUnpinned(5);
-            else
-                store.remove(store.items().constLast().id);
-            QTest::qWait(100);
-        } // closing empties the -wal file
-        QFile file(m_dbPath);
-        QVERIFY(file.open(QIODevice::ReadOnly));
-        QVERIFY(!file.readAll().contains("a-secret-nobody-may-find"));
+        }
+        sql({QStringLiteral("PRAGMA journal_mode = DELETE"), QStringLiteral("PRAGMA auto_vacuum = NONE"),
+             QStringLiteral("VACUUM")});
+        QCOMPARE(pragma(m_dbPath, QStringLiteral("auto_vacuum")), 0);
+        HistoryStore store(m_dbPath);
+        QVERIFY(store.open());
+        for (quint32 i = 0; i < 3; ++i)
+            store.addImage(noiseImage(1000, 800, i));
+        store.clearUnpinned();
+        QVERIFY(pragma(m_dbPath, QStringLiteral("freelist_count")) > 1000);
+        store.addText(QStringLiteral("text"));
+        QCOMPARE(store.items().size(), 1);
     }
 
     void givesSpaceBackAfterQuittingHalfWay()
@@ -580,8 +627,8 @@ private slots:
             QVERIFY(store.open());
             for (quint32 i = 0; i < 3; ++i)
                 store.addImage(noiseImage(1000, 800, i));
-            store.clearUnpinned();
         }
+        sql({QStringLiteral("DELETE FROM items")}); // killed right after this
         QVERIFY(pragma(m_dbPath, QStringLiteral("freelist_count")) > 1000);
         HistoryStore store(m_dbPath);
         QVERIFY(store.open());
@@ -636,6 +683,21 @@ private slots:
     }
 
 private:
+    // On a connection of its own, while no store is open.
+    void sql(const QStringList &statements)
+    {
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("sql"));
+            db.setDatabaseName(m_dbPath);
+            QVERIFY(db.open());
+            for (const QString &statement : statements) {
+                QSqlQuery query(db);
+                QVERIFY2(query.exec(statement), qPrintable(statement));
+            }
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("sql"));
+    }
+
     QTemporaryDir m_dir;
     QString m_dbPath;
     int m_counter = 0;

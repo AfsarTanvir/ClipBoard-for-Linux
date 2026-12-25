@@ -271,6 +271,34 @@ private:
     ItemDelegate m_delegate;
 };
 
+// Takes a number above the maximum as the maximum. QSpinBox refuses the digit
+// that makes it too big: typing 2000 would leave 200, and that deletes items.
+class LimitBox : public QSpinBox
+{
+protected:
+    QValidator::State validate(QString &text, int &position) const override
+    {
+        const QValidator::State state = QSpinBox::validate(text, position);
+        return state == QValidator::Invalid && isAbove(text) ? QValidator::Intermediate : state;
+    }
+
+    void fixup(QString &text) const override
+    {
+        if (isAbove(text))
+            text = textFromValue(maximum());
+        else
+            QSpinBox::fixup(text);
+    }
+
+private:
+    bool isAbove(const QString &text) const
+    {
+        bool ok = false;
+        const qlonglong number = locale().toLongLong(text.trimmed(), &ok);
+        return ok && number > maximum();
+    }
+};
+
 SettingsWindow::SettingsWindow(QWidget *parent)
     : QWidget(parent, Qt::Window)
 {
@@ -279,10 +307,10 @@ SettingsWindow::SettingsWindow(QWidget *parent)
 
     // History. The spin boxes report a value only when it is finished (Enter,
     // leaving the box, the arrows): typing 50 must not first prune to 5.
-    m_maxItems = new QSpinBox;
+    m_maxItems = new LimitBox;
     m_maxItems->setRange(1, MaxItemsLimit);
     m_maxItems->setKeyboardTracking(false);
-    m_maxImages = new QSpinBox;
+    m_maxImages = new LimitBox;
     m_maxImages->setRange(0, MaxImagesLimit);
     m_maxImages->setSpecialValueText(QStringLiteral("Don't save images"));
     m_maxImages->setKeyboardTracking(false);
