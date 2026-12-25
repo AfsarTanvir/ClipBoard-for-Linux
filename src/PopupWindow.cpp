@@ -105,6 +105,10 @@ QString popupStyleSheet(const QFont &textFont)
         }
         QPushButton#settings:hover { color: %1; background: %3; }
         QPushButton#clearAll:disabled { color: %2; }
+        QPushButton#update {
+            color: %6; background: %7; border: none; border-radius: 4px; padding: 4px 8px; font-weight: 600;
+        }
+        QPushButton#update:disabled { color: %2; background: %3; }
         QPushButton#chip {
             color: %2; background: transparent; border: 1px solid %5; border-radius: 11px;
             min-height: 20px; padding: 0 12px;
@@ -174,6 +178,14 @@ PopupWindow::PopupWindow(HistoryModel *model, QWidget *parent)
     auto *header = new QHBoxLayout;
     header->addWidget(title);
     header->addStretch();
+    // Only there while a newer version is (see setUpdate).
+    m_updateButton = new QPushButton(QString(QChar(0x2191)) + QStringLiteral(" Update"));
+    m_updateButton->setObjectName(QStringLiteral("update"));
+    m_updateButton->setFocusPolicy(Qt::NoFocus);
+    m_updateButton->setCursor(Qt::PointingHandCursor);
+    m_updateButton->hide();
+    connect(m_updateButton, &QPushButton::clicked, this, &PopupWindow::requestUpdate);
+    header->addWidget(m_updateButton);
     header->addWidget(settingsButton);
     header->addWidget(m_clearAllButton);
 
@@ -451,6 +463,9 @@ bool PopupWindow::handleKey(QKeyEvent *event)
         if (row >= 0)
             emit pinToggleRequested(idAt(row));
         return true;
+    case Qt::Key_U:
+        requestUpdate();
+        return true;
     case Qt::Key_Left:
     case Qt::Key_Backtab:
         stepFilter(-1);
@@ -572,6 +587,38 @@ void PopupWindow::requestClear()
 {
     if (chipFor(m_filterModel->filter()).clearLabel)
         emit clearRequested(m_filterModel->filter());
+}
+
+void PopupWindow::setUpdate(const QString &version)
+{
+    m_updateVersion = version;
+    showUpdateState();
+}
+
+void PopupWindow::setUpdating(bool updating)
+{
+    m_updating = updating;
+    showUpdateState();
+}
+
+void PopupWindow::showUpdateState()
+{
+    m_updateButton->setVisible(!m_updateVersion.isEmpty());
+    m_updateButton->setEnabled(!m_updating);
+    const QString text = m_updating
+        ? QStringLiteral("Updating to version %1…").arg(m_updateVersion)
+        : QStringLiteral("Version %1 is available. Click to install it (U)").arg(m_updateVersion);
+    m_updateButton->setToolTip(text);
+    m_updateButton->setAccessibleDescription(text);
+    fitWidth(); // a big system font may need more room for it
+}
+
+void PopupWindow::requestUpdate()
+{
+    if (m_updateVersion.isEmpty() || m_updating)
+        return;
+    hide(); // it stays on top, also of the password dialog
+    emit updateRequested();
 }
 
 qint64 PopupWindow::idAt(int row) const

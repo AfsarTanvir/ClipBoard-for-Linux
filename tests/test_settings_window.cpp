@@ -3,6 +3,7 @@
 
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QMap>
@@ -163,6 +164,21 @@ private slots:
         QCOMPARE(changed.count(), 0);
     }
 
+    void switchesTheUpdateCheck()
+    {
+        SettingsWindow window;
+        AppSettings values;
+        values.checkUpdates = false;
+        window.setValues(values);
+        QCheckBox *box = window.findChildren<QCheckBox *>().at(1);
+        QVERIFY(!box->isChecked());
+        QSignalSpy changed(&window, &SettingsWindow::changed);
+        box->click();
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(changed.at(0).at(0).toString(), QStringLiteral("update/check"));
+        QCOMPARE(changed.at(0).at(1).toString(), QStringLiteral("true"));
+    }
+
     void showsLimitsAboveTheUsualRange()
     {
         SettingsWindow window;
@@ -241,7 +257,7 @@ private slots:
         QVERIFY(example);
         // All of it shows, also on a small screen.
         QVERIFY(example->parentWidget()->rect().contains(example->geometry()));
-        QVERIFY(window.height() < 620);
+        QVERIFY(window.height() < 660);
         QCOMPARE(window.findChild<QScrollArea *>()->verticalScrollBar()->maximum(), 0);
         const QSize size = window.size();
         const QSize hint = window.sizeHint();

@@ -30,6 +30,7 @@ struct AppSettings
     int opacity = 100;
     QString fontFamily; // empty = the system font
     int fontSize = 0;   // 0 = the system size
+    bool checkUpdates = true;
 };
 
 // The settings window (gear button in the popup, the app grid's "Clipboard
@@ -99,4 +100,5 @@ private:
     QComboBox *m_fontFamily;
     QSpinBox *m_fontSize;
     CardExample *m_example;
+    QCheckBox *m_checkUpdates;
 };

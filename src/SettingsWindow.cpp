@@ -339,6 +339,13 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     auto *appearanceBox = new QGroupBox(QStringLiteral("Appearance"));
     appearanceBox->setLayout(appearance);
 
+    // Updates.
+    m_checkUpdates = new QCheckBox(QStringLiteral("Check for new versions once a day"));
+    auto *updates = new QVBoxLayout;
+    updates->addWidget(m_checkUpdates);
+    auto *updatesBox = new QGroupBox(QStringLiteral("Updates"));
+    updatesBox->setLayout(updates);
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::RestoreDefaults | QDialogButtonBox::Close);
     m_reset = buttons->button(QDialogButtonBox::RestoreDefaults);
     m_reset->setText(QStringLiteral("Reset to default"));
@@ -355,6 +362,7 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     contentLayout->addWidget(historyBox);
     contentLayout->addWidget(pastingBox);
     contentLayout->addWidget(appearanceBox);
+    contentLayout->addWidget(updatesBox);
     contentLayout->addStretch();
     m_scroll = new QScrollArea;
     m_scroll->setFrameShape(QFrame::NoFrame);
@@ -381,7 +389,8 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     }
     m_reset->installEventFilter(this);
     for (QWidget *control : std::initializer_list<QWidget *>{m_maxItems, m_maxImages, m_autoPaste, m_pasteKeys,
-                                                             m_theme, m_opacity, m_fontFamily, m_fontSize}) {
+                                                             m_theme, m_opacity, m_fontFamily, m_fontSize,
+                                                             m_checkUpdates}) {
         control->setFocusPolicy(Qt::StrongFocus); // not by the wheel
         control->installEventFilter(this);
     }
@@ -403,6 +412,9 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     applyTheme();
     connect(m_autoPaste, &QCheckBox::toggled, this, [this](bool on) {
         emit changed(QStringLiteral("paste/auto"), on ? QStringLiteral("true") : QStringLiteral("false"));
+    });
+    connect(m_checkUpdates, &QCheckBox::toggled, this, [this](bool on) {
+        emit changed(QStringLiteral("update/check"), on ? QStringLiteral("true") : QStringLiteral("false"));
     });
     connect(m_pasteKeys, &QComboBox::currentIndexChanged, this, [this] {
         emit changed(QStringLiteral("paste/keys"), m_pasteKeys->currentData());
@@ -427,7 +439,7 @@ void SettingsWindow::setValues(const AppSettings &values)
     const QSignalBlocker blockers[] = {
         QSignalBlocker(m_maxItems),   QSignalBlocker(m_maxImages), QSignalBlocker(m_autoPaste),
         QSignalBlocker(m_pasteKeys),  QSignalBlocker(m_theme),     QSignalBlocker(m_opacity),
-        QSignalBlocker(m_fontFamily), QSignalBlocker(m_fontSize),
+        QSignalBlocker(m_fontFamily), QSignalBlocker(m_fontSize),  QSignalBlocker(m_checkUpdates),
     };
     // The settings file may hold more than the window offers. Showing less
     // than the real limit would make the next small edit delete history.
@@ -439,6 +451,7 @@ void SettingsWindow::setValues(const AppSettings &values)
     m_savedMaxImages = m_maxImages->value();
     m_autoPaste->setChecked(values.autoPaste);
     selectData(m_pasteKeys, values.pasteKeys);
+    m_checkUpdates->setChecked(values.checkUpdates);
     selectData(m_theme, values.theme);
     m_opacity->setValue(values.opacity);
     m_opacityLabel->setText(percent(m_opacity->value()));

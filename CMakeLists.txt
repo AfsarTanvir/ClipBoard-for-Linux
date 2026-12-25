@@ -13,7 +13,7 @@ set(CMAKE_AUTOMOC ON)
 
 option(BUILD_TESTING "Build the unit tests" ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Sql DBus)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Sql DBus Network)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb)
 
@@ -26,9 +26,12 @@ add_executable(clipboard-linux
     include/ItemDelegate.h
     include/Paster.h
     include/PopupWindow.h
+    include/Release.h
     include/SettingsWindow.h
     include/SystemColorScheme.h
     include/Theme.h
+    include/UpdateChecker.h
+    include/UpdateInstaller.h
     include/X11Activation.h
     src/ClipboardWatcher.cpp
     src/Daemon.cpp
@@ -38,9 +41,12 @@ add_executable(clipboard-linux
     src/ItemDelegate.cpp
     src/Paster.cpp
     src/PopupWindow.cpp
+    src/Release.cpp
     src/SettingsWindow.cpp
     src/SystemColorScheme.cpp
     src/Theme.cpp
+    src/UpdateChecker.cpp
+    src/UpdateInstaller.cpp
     src/X11Activation.cpp
     src/main.cpp
 )
@@ -52,7 +58,7 @@ target_compile_definitions(clipboard-linux PRIVATE
 
 target_compile_options(clipboard-linux PRIVATE -Wall -Wextra -Wpedantic)
 
-target_link_libraries(clipboard-linux PRIVATE Qt6::Widgets Qt6::Sql Qt6::DBus PkgConfig::XCB)
+target_link_libraries(clipboard-linux PRIVATE Qt6::Widgets Qt6::Sql Qt6::DBus Qt6::Network PkgConfig::XCB)
 
 if(BUILD_TESTING)
     enable_testing()
@@ -131,10 +137,25 @@ if(BUILD_TESTING)
         list(REMOVE_ITEM APP_SOURCES src/main.cpp)
         add_executable(test_daemon tests/test_daemon.cpp ${APP_SOURCES})
         target_include_directories(test_daemon PRIVATE include)
-        target_link_libraries(test_daemon PRIVATE Qt6::Widgets Qt6::Sql Qt6::DBus Qt6::Test PkgConfig::XCB)
+        target_link_libraries(test_daemon PRIVATE Qt6::Widgets Qt6::Sql Qt6::DBus Qt6::Network Qt6::Test PkgConfig::XCB)
         target_compile_options(test_daemon PRIVATE -Wall -Wextra -Wpedantic)
         add_test(NAME test_daemon COMMAND ${DBUS_RUN_SESSION} -- $<TARGET_FILE:test_daemon>)
         set_tests_properties(test_daemon PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+        # With a server and a PackageKit of its own; never goes online.
+        add_executable(test_updates
+            tests/test_updates.cpp
+            include/Release.h
+            include/UpdateChecker.h
+            include/UpdateInstaller.h
+            src/Release.cpp
+            src/UpdateChecker.cpp
+            src/UpdateInstaller.cpp
+        )
+        target_include_directories(test_updates PRIVATE include)
+        target_link_libraries(test_updates PRIVATE Qt6::DBus Qt6::Network Qt6::Test)
+        target_compile_options(test_updates PRIVATE -Wall -Wextra -Wpedantic)
+        add_test(NAME test_updates COMMAND ${DBUS_RUN_SESSION} -- $<TARGET_FILE:test_updates>)
     endif()
 endif()
 
@@ -177,9 +198,10 @@ set(CPACK_DEBIAN_PACKAGE_SECTION utils)
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 # Library dependencies are found automatically; these are needed at run time
 # but not linked: the SQLite plugin, gdbus for the shortcuts, python3 for the
-# shortcut script.
+# shortcut script, and for the update check the TLS library, which Qt loads
+# itself (not a dependency of 24.04's Qt), with the certificates.
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6sql6-sqlite, libglib2.0-bin, python3")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6sql6-sqlite, libglib2.0-bin, python3, libssl3t64 | libssl3, ca-certificates")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
     ${CMAKE_CURRENT_SOURCE_DIR}/packaging/deb/postinst
     ${CMAKE_CURRENT_SOURCE_DIR}/packaging/deb/prerm

@@ -7,7 +7,10 @@
 #include <QDateTime>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QFuture>
@@ -131,9 +134,10 @@ int maxImagesSetting()
     return HistoryStore::DefaultMaxImages;
 }
 
-// paste/auto: true/false, 1/0, yes/no or on/off. Pasting sends keystrokes to
-// another app, so a value we can't read means off, never on.
-bool autoPasteSetting()
+// true/false, 1/0, yes/no or on/off; on by default. A value we can't read
+// means off: both switches do something (send keys to another app, go online)
+// that a typo must not turn on.
+bool switchSetting(const QString &key)
 {
     // 1 = on, 0 = off, -1 = not a word we know.
     const auto parse = [](const QVariant &value) {
@@ -150,15 +154,59 @@ bool autoPasteSetting()
         }
         return -1;
     };
-    const Lookup result = lookup(QStringLiteral("paste/auto"),
-                                 [&](const QVariant &value) { return parse(value) != -1; });
+    const Lookup result = lookup(key, [&](const QVariant &value) { return parse(value) != -1; });
     if (result.found)
         return parse(result.value) == 1;
     if (result.rejected) {
-        qWarning("Daemon: auto-paste is off until paste/auto is fixed");
+        qWarning("Daemon: %s counts as off until it is fixed", qPrintable(key));
         return false;
     }
     return true;
+}
+
+bool autoPasteSetting()
+{
+    return switchSetting(QStringLiteral("paste/auto"));
+}
+
+bool checkUpdatesSetting()
+{
+    return switchSetting(QStringLiteral("update/check"));
+}
+
+// Whether apt knows this copy, so installing a package replaces it (not one
+// from install.sh or a build folder).
+bool installedFromPackage()
+{
+    return QCoreApplication::applicationDirPath() == QLatin1String("/usr/bin")
+        && QFileInfo::exists(QStringLiteral("/var/lib/dpkg/info/clipboard-linux.list"));
+}
+
+// ~/.local/state/clipboard-linux. XDG variables only count when absolute, as
+// the XDG spec requires.
+QString stateFolder()
+{
+    QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
+    if (!QDir::isAbsolutePath(stateHome))
+        stateHome = QDir::homePath() + QStringLiteral("/.local/state");
+    return stateHome + QStringLiteral("/clipboard-linux");
+}
+
+// Names the version being installed. The install ends with a restart, so the
+// new version tells the user that it worked.
+QString updatingFile()
+{
+    return stateFolder() + QStringLiteral("/updating-to");
+}
+
+void notify(const QString &title, const QString &text)
+{
+    QDBusMessage call = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
+    call << QStringLiteral("Clipboard") << 0u << QStringLiteral("edit-paste") << title
+         << text.toHtmlEscaped() << QStringList() << QVariantMap() << -1;
+    QDBusConnection::sessionBus().asyncCall(call);
 }
 
 Theme::Mode themeSetting()
@@ -235,6 +283,10 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
               maxImages < 0 ? std::numeric_limits<int>::max() : maxImages)
     , m_model(&m_store)
     , m_popup(&m_model)
+    , m_updates(QVersionNumber::fromString(QCoreApplication::applicationVersion()),
+                stateFolder() + QStringLiteral("/latest-release.json"))
+    , m_installer(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
+                  + QStringLiteral("/clipboard-linux"))
 {
     // Connected once; it only counts while the theme follows the system.
     connect(&m_colorScheme, &SystemColorScheme::changed, this, [this](bool dark) {
@@ -254,6 +306,50 @@ Daemon::Daemon(const QString &dbPath, int maxImages, QObject *parent)
     connect(&m_popup, &PopupWindow::clearRequested, this, &Daemon::clear);
     connect(&m_popup, &PopupWindow::settingsRequested, this, &Daemon::ShowSettings);
     connect(&m_popup, &PopupWindow::systemFontChanged, this, &Daemon::applyFont);
+
+    connect(&m_popup, &PopupWindow::updateRequested, this, &Daemon::installUpdate);
+    connect(&m_updates, &UpdateChecker::updateChanged, this, [this] {
+        const auto &update = m_updates.update();
+        m_popup.setUpdate(update ? update->version.toString() : QString());
+    });
+    connect(&m_installer, &UpdateInstaller::installing, this, [](const QString &version) {
+        QDir().mkpath(stateFolder());
+        QFile file(updatingFile());
+        if (file.open(QIODevice::WriteOnly))
+            file.write(version.toLatin1());
+    });
+    connect(&m_installer, &UpdateInstaller::installed, this, [this] {
+        // Not restarted by the package: the user's session wasn't found.
+        m_popup.setUpdating(false);
+        m_popup.setUpdate({});
+        notify(QStringLiteral("Clipboard is updated"),
+               QStringLiteral("The new version starts the next time you log in."));
+        QFile::remove(updatingFile());
+    });
+    connect(&m_installer, &UpdateInstaller::cancelled, this, [this] {
+        m_popup.setUpdating(false);
+        QFile::remove(updatingFile());
+    });
+    connect(&m_installer, &UpdateInstaller::notAllowed, this, [this] {
+        // Once may be a closed password dialog; twice, the system refuses.
+        m_updateFailed = m_updateRefused;
+        m_updateRefused = true;
+        m_popup.setUpdating(false);
+        QFile::remove(updatingFile());
+        notify(QStringLiteral("Clipboard was not updated"),
+               m_updateFailed
+                   ? QStringLiteral("Installing needs an administrator's password. "
+                                    "Click Update again to download it in the browser.")
+                   : QStringLiteral("Installing needs an administrator's password. "
+                                    "Click Update to try again."));
+    });
+    connect(&m_installer, &UpdateInstaller::failed, this, [this](const QString &reason) {
+        m_updateFailed = true;
+        m_popup.setUpdating(false);
+        QFile::remove(updatingFile());
+        notify(QStringLiteral("Clipboard could not be updated"),
+               QStringLiteral("Click Update again to download it in the browser. (%1)").arg(reason));
+    });
 
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(SaveDelayMs);
@@ -287,6 +383,8 @@ bool Daemon::start()
         return false;
 
     setUpShortcutsOnce();
+    reportUpdate();
+    m_updates.setEnabled(checkUpdatesSetting());
     return true;
 }
 
@@ -413,11 +511,7 @@ void Daemon::setUpShortcutsOnce()
     if (!qEnvironmentVariable("XDG_CURRENT_DESKTOP").contains(QLatin1String("GNOME"), Qt::CaseInsensitive))
         return;
 
-    // XDG variables only count when absolute, as the XDG spec requires.
-    QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
-    if (!QDir::isAbsolutePath(stateHome))
-        stateHome = QDir::homePath() + QStringLiteral("/.local/state");
-    if (QFileInfo::exists(stateHome + QStringLiteral("/clipboard-linux/notification-shortcut-changes")))
+    if (QFileInfo::exists(stateFolder() + QStringLiteral("/notification-shortcut-changes")))
         return;
 
     // Installed next to the binary (missing in a development build).
@@ -428,6 +522,31 @@ void Daemon::setUpShortcutsOnce()
 
     if (!QProcess::startDetached(script, {QStringLiteral("install")}))
         qWarning("Daemon: could not run %s to add the GNOME shortcuts", qPrintable(script));
+}
+
+// Right after an update: says that it worked.
+void Daemon::reportUpdate()
+{
+    QFile file(updatingFile());
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QString version = QString::fromLatin1(file.read(64)).trimmed();
+    file.remove();
+    if (!version.isEmpty() && version == QCoreApplication::applicationVersion())
+        notify(QStringLiteral("Clipboard is updated"), QStringLiteral("This is version %1.").arg(version));
+}
+
+void Daemon::installUpdate()
+{
+    const auto &update = m_updates.update();
+    if (!update)
+        return;
+    if (m_updateFailed || update->package.isEmpty() || !installedFromPackage()) {
+        QDesktopServices::openUrl(update->page);
+        return;
+    }
+    m_popup.setUpdating(true);
+    m_installer.start(*update);
 }
 
 void Daemon::setDark(bool dark)
@@ -506,6 +625,7 @@ AppSettings Daemon::currentSettings() const
     values.opacity = opacitySetting();
     values.fontFamily = fontFamilySetting();
     values.fontSize = fontSizeSetting();
+    values.checkUpdates = checkUpdatesSetting();
     return values;
 }
 
@@ -538,6 +658,12 @@ void Daemon::saveSettings()
         applyMaxImages();
     if (edits.contains(QStringLiteral("history/maxItems")))
         applyMaxItems();
+    if (edits.contains(QStringLiteral("update/check"))) {
+        const bool check = checkUpdatesSetting();
+        m_updates.setEnabled(check);
+        if (!check)
+            m_installer.stopDownload();
+    }
     applyLook();
 }
 
@@ -585,6 +711,7 @@ void Daemon::resetSettings()
         {QStringLiteral("appearance/opacity"), defaults.opacity},
         {QStringLiteral("appearance/fontFamily"), defaults.fontFamily},
         {QStringLiteral("appearance/fontSize"), defaults.fontSize},
+        {QStringLiteral("update/check"), defaults.checkUpdates ? QStringLiteral("true") : QStringLiteral("false")},
     };
     saveSettings();
     m_settingsWindow.setValues(currentSettings());

@@ -9,8 +9,8 @@ A clipboard history manager for Linux (GNOME on Wayland), inspired by the Window
   <img src="screenshots/images-popup-all.png" alt="The clipboard history popup, opened with Super + V" width="380">
 </p>
 
-Your history, including copied pictures and screenshots, stays on your computer: the app has no
-network code and sends nothing anywhere.
+Your history, including copied pictures and screenshots, stays on your computer. The app goes online
+only to look for a new version once a day, which you can [turn off](#updates).
 
 ## Features
 
@@ -126,6 +126,7 @@ not used for it: `maxItems` then keeps all history and `auto` turns pasting off.
 | Clear the unpinned items shown | Ctrl + Delete | "Clear all" / "Clear text" / "Clear images" |
 | Paste item N directly | Ctrl + Alt + N | – |
 | Open the settings | – | ⚙ button |
+| Install an update, if there is one | U | "↑ Update" button |
 | Move the popup | – | Drag an empty part (it reopens there until the app restarts) |
 
 The popup always opens on **All**, so the numbers on the cards are the ones Ctrl + Alt + N
@@ -172,11 +173,29 @@ opacity=100          ; popup background in percent, 90-100 (cards stay solid)
 fontFamily=          ; font of the copied text; empty = the system font; a font that
                      ; isn't installed is ignored
 fontSize=0           ; size of the copied text in points, 8-20; 0 = the system size
+
+[update]
+check=true           ; ask GitHub once a day for a new version; false = never go online
+                     ; (same words as paste/auto; anything else means false)
 ```
 
 Images are stored as PNG in the history database: a screenshot usually takes 0.1–5 MB, so 25
 of them can add up to about 100 MB. Pictures larger than 50 megapixels or 32 MB are not saved.
 When images are removed, the file gives the space back once a few megabytes are free.
+
+## Updates
+
+Once a day the app asks GitHub whether there is a newer version. If there is, the popup shows an
+**↑ Update** button. A click downloads the package for your Ubuntu version, checks it against its
+SHA-256 checksum, and installs it after you enter your password. The app then restarts by itself;
+your history and settings stay.
+
+If the app wasn't installed from the `.deb`, or there is no package for your system, the button opens
+the download page instead.
+
+The request contains only the app's name and version, never anything you copied. Like every website,
+GitHub sees your IP address. To turn it off, untick **Check for new versions once a day** in the
+settings; the app then never goes online.
 
 ## How it works on Wayland
 
