@@ -160,6 +160,9 @@ bool HistoryStore::open()
         && exec(QStringLiteral("PRAGMA journal_mode=WAL"))
         && exec(QStringLiteral("PRAGMA journal_size_limit = 4194304"))
         && exec(QStringLiteral("PRAGMA secure_delete = ON")) // Ubuntu's default
+        // VACUUM would copy the history to a file in /var/tmp. It runs only
+        // for small ones (see QuitRewriteMaxPages) and in migrate().
+        && exec(QStringLiteral("PRAGMA temp_store = MEMORY"))
         && exec(QStringLiteral(
             "CREATE TABLE IF NOT EXISTS items ("
             "  id         INTEGER PRIMARY KEY AUTOINCREMENT,"

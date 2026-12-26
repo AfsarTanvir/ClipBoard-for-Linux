@@ -210,6 +210,8 @@ mutation. Rules:
 - Moving rows between pages leaves pieces of them in the unused parts, which nothing above clears. So
   2 s after the user's last delete `rewrite()` runs `VACUUM`, if at most 4 MiB is kept (it blocks the
   app); when quitting, if at most 32 MiB is. A bigger history may keep such pieces of deleted texts.
+- `temp_store = MEMORY`, or `VACUUM` would copy the history to a file in `/var/tmp`, outside the
+  private folder, whose blocks are never wiped.
 - Quitting finishes what it can in about 3 s (`finishReclaim()`), `open()` does the rest. The .deb
   scripts wait 15 s for the app to go, `stop-daemon.sh` 8 s.
 - `items()` returns everything ordered `created_at DESC, id DESC`. Pinned items are **not**
