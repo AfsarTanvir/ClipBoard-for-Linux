@@ -99,7 +99,8 @@ reconfigures `build/` with `BUILD_TESTING=OFF`.
 - **Any command-line argument → client mode.** A `QCoreApplication` (no GUI) parses
   `--paste <n>`, `--clear-all`, `--quit`, `--settings` (plus `--help`, `--version`), makes one
   D-Bus call to the running daemon and exits. `--settings` first starts the daemon (detached)
-  if its name isn't on the bus and waits up to 10 s for it, so the app-grid entry always works. The usage is checked before the daemon is contacted. Exit
+  if its name isn't on the bus and waits up to 10 s for it, so the app-grid entry always works. The usage is checked before the daemon is contacted. `--quit` returns only
+  when the daemon's name is gone (at most 20 s), so another one can be started right away. Exit
   codes: `0` ok (also `--help`/`--version`); `1` unknown option (rejected by
   `QCommandLineParser::process`), daemon not running, call failed, or no such item; `2`
   `--paste` isn't a number of 1 or more, or no action was given (help is printed).
@@ -210,7 +211,10 @@ mutation. Rules:
 - Moving rows between pages leaves pieces of them in the unused parts, which nothing above clears. So
   2 s after the user's last delete `rewrite()` runs `VACUUM`, if at most 4 MiB is kept (it blocks the
   app); when quitting, if at most 32 MiB is. A bigger history may keep such pieces of deleted texts.
-- Quitting finishes what it can in about 3 s (`finishReclaim()`), `open()` does the rest. The .deb
+- `temp_store = MEMORY`, or `VACUUM` would copy the history to a file in `/var/tmp`, outside the
+  private folder, whose blocks are never wiped.
+- Quitting finishes what it can in about 3 s (`finishReclaim()`), `open()` does the rest, but
+  doesn't rewrite the file: quitting would be slow every time. The .deb
   scripts wait 15 s for the app to go, `stop-daemon.sh` 8 s.
 - `items()` returns everything ordered `created_at DESC, id DESC`. Pinned items are **not**
   sorted to the top; they keep their place by time.

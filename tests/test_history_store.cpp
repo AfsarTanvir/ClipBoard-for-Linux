@@ -2,8 +2,10 @@
 
 #include <QBuffer>
 #include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QRandomGenerator>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -11,8 +13,10 @@
 #include <QTest>
 #include <QThread>
 
+#include <atomic>
 #include <csignal>
 #include <memory>
+#include <thread>
 
 #include <sys/resource.h>
 
@@ -669,6 +673,69 @@ private slots:
         std::signal(SIGXFSZ, old);
         QVERIFY(onDisk("my-password"));
         QTRY_VERIFY(!onDisk("my-password"));
+    }
+
+    // It takes a while for a long history, and the app can't be started again
+    // meanwhile.
+    void quittingRewritesOnlyAfterADelete()
+    {
+        // Every VACUUM changes this number.
+        const auto version = [this] { return pragma(m_dbPath, QStringLiteral("schema_version")); };
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            store.addText(QStringLiteral("one"));
+            store.addText(QStringLiteral("two"));
+        }
+        const qint64 before = version();
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            store.addText(QStringLiteral("three"));
+        }
+        QCOMPARE(version(), before);
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            store.remove(store.items().constFirst().id);
+        }
+        QVERIFY(version() != before);
+    }
+
+    // The history must not leave its private folder, not even for a moment.
+    void makesNoTemporaryFiles()
+    {
+        std::atomic<bool> done = false;
+        QString found;
+        std::thread watcher([&] {
+            while (!done && found.isEmpty()) {
+                const QDir folder(QStringLiteral("/proc/self/fd"));
+                const QStringList files = folder.entryList(QDir::Files | QDir::System);
+                for (const QString &file : files) {
+                    const QString target = QFile::symLinkTarget(folder.filePath(file));
+                    if (target.contains(QLatin1String("etilqs"))) // SQLite's name for them
+                        found = target;
+                }
+            }
+        });
+        const auto stop = [&] {
+            done = true;
+            if (watcher.joinable())
+                watcher.join();
+        };
+        const auto stopOnFailure = qScopeGuard(stop);
+        for (const bool quit : {false, true}) {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            for (int i = 0; i < 7; ++i) // 3.5 MB: more than SQLite's cache
+                store.addText(QString::number(i + quit * 10).repeated(500'000));
+            store.addText(QStringLiteral("deleted"));
+            store.remove(store.items().constFirst().id);
+            if (!quit)
+                QTest::qWait(2500); // rewritten while running
+        }
+        stop();
+        QCOMPARE(found, QString());
     }
 
     // SQLite leaves copies of moved rows in the unused parts of pages.

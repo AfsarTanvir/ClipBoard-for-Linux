@@ -26,11 +26,34 @@ void setAppInfo()
 
 // How long --settings waits for a service it started.
 constexpr int StartTimeoutMs = 10'000;
+// How long --quit waits for the service to go; it usually takes no time.
+constexpr int QuitTimeoutMs = 20'000;
 
 bool daemonRunning()
 {
     QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
     return bus && bus->isServiceRegistered(QString::fromLatin1(Daemon::ServiceName)).value();
+}
+
+// Tells one daemon from the next.
+QString daemonOwner()
+{
+    QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
+    return bus ? bus->serviceOwner(QString::fromLatin1(Daemon::ServiceName)).value() : QString();
+}
+
+// Starts the daemon and waits for it to claim its name.
+bool startDaemon()
+{
+    if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), {})) {
+        std::fprintf(stderr, "Could not start clipboard-linux.\n");
+        return false;
+    }
+    QElapsedTimer waited;
+    waited.start();
+    while (!daemonRunning() && waited.elapsed() < StartTimeoutMs)
+        QThread::msleep(100);
+    return true;
 }
 
 // Sends one command to the running daemon over D-Bus.
@@ -69,16 +92,8 @@ int runClient()
 
     // The app grid's "Clipboard Settings" must work even if the service was
     // stopped: start it, then wait for it to claim its name.
-    if (parser.isSet(settingsOption) && !daemonRunning()) {
-        if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), {})) {
-            std::fprintf(stderr, "Could not start clipboard-linux.\n");
-            return 1;
-        }
-        QElapsedTimer waited;
-        waited.start();
-        while (!daemonRunning() && waited.elapsed() < StartTimeoutMs)
-            QThread::msleep(100);
-    }
+    if (parser.isSet(settingsOption) && !daemonRunning() && !startDaemon())
+        return 1;
 
     QDBusInterface daemon(QString::fromLatin1(Daemon::ServiceName),
                           QString::fromLatin1(Daemon::ObjectPath),
@@ -112,10 +127,25 @@ int runClient()
             reply = daemon.call(QStringLiteral("ShowSettings"));
             if (reply.type() != QDBusMessage::ErrorMessage || waited.elapsed() >= StartTimeoutMs)
                 break;
+            // It was just quitting.
+            if (!daemonRunning() && !startDaemon())
+                return 1;
             QThread::msleep(100);
         }
     } else {
+        // Returns once it is gone, so a new one can be started right away: it
+        // may still be wiping deleted items, and only one can run at a time.
+        const QString owner = daemonOwner();
         reply = daemon.call(QStringLiteral("Quit"));
+        QElapsedTimer waited;
+        waited.start();
+        while (reply.type() != QDBusMessage::ErrorMessage && daemonOwner() == owner) {
+            if (waited.elapsed() >= QuitTimeoutMs) {
+                std::fprintf(stderr, "clipboard-linux is still quitting.\n");
+                return 1;
+            }
+            QThread::msleep(20);
+        }
     }
 
     if (reply.type() == QDBusMessage::ErrorMessage) {

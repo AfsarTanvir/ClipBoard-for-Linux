@@ -160,6 +160,9 @@ bool HistoryStore::open()
         && exec(QStringLiteral("PRAGMA journal_mode=WAL"))
         && exec(QStringLiteral("PRAGMA journal_size_limit = 4194304"))
         && exec(QStringLiteral("PRAGMA secure_delete = ON")) // Ubuntu's default
+        // VACUUM would copy the history to a file in /var/tmp. It runs only
+        // for small ones (see QuitRewriteMaxPages) and in migrate().
+        && exec(QStringLiteral("PRAGMA temp_store = MEMORY"))
         && exec(QStringLiteral(
             "CREATE TABLE IF NOT EXISTS items ("
             "  id         INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -173,7 +176,10 @@ bool HistoryStore::open()
         && migrate();
     if (ok) {
         m_canReclaim = pragma(QStringLiteral("auto_vacuum")) == 2;
-        reclaimSpace(true); // the app may have been killed half-way through it
+        // The app may have been killed half-way through giving space back. No
+        // rewrite: it would slow down every quit although nothing was deleted.
+        m_retryMs = ReclaimRetryMs;
+        m_reclaimTimer.start(ReclaimPauseMs);
     }
     return ok;
 }
