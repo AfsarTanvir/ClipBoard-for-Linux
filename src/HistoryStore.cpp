@@ -176,7 +176,10 @@ bool HistoryStore::open()
         && migrate();
     if (ok) {
         m_canReclaim = pragma(QStringLiteral("auto_vacuum")) == 2;
-        reclaimSpace(true); // the app may have been killed half-way through it
+        // The app may have been killed half-way through giving space back. No
+        // rewrite: it would slow down every quit although nothing was deleted.
+        m_retryMs = ReclaimRetryMs;
+        m_reclaimTimer.start(ReclaimPauseMs);
     }
     return ok;
 }

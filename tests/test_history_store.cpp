@@ -675,6 +675,33 @@ private slots:
         QTRY_VERIFY(!onDisk("my-password"));
     }
 
+    // It takes a while for a long history, and the app can't be started again
+    // meanwhile.
+    void quittingRewritesOnlyAfterADelete()
+    {
+        // Every VACUUM changes this number.
+        const auto version = [this] { return pragma(m_dbPath, QStringLiteral("schema_version")); };
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            store.addText(QStringLiteral("one"));
+            store.addText(QStringLiteral("two"));
+        }
+        const qint64 before = version();
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            store.addText(QStringLiteral("three"));
+        }
+        QCOMPARE(version(), before);
+        {
+            HistoryStore store(m_dbPath);
+            QVERIFY(store.open());
+            store.remove(store.items().constFirst().id);
+        }
+        QVERIFY(version() != before);
+    }
+
     // The history must not leave its private folder, not even for a moment.
     void makesNoTemporaryFiles()
     {
