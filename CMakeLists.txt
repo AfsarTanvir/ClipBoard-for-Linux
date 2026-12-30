@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(clipboard-linux
-    VERSION 0.4.0
+    VERSION 0.4.1
     DESCRIPTION "Clipboard history manager for Linux, inspired by Windows Win+V"
     LANGUAGES CXX)
 
@@ -128,6 +128,12 @@ if(BUILD_TESTING)
 
     set_tests_properties(test_settings_window test_popup_window PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # Uses a stand-in for gsettings, never the real GNOME settings.
+    find_program(PYTHON3 python3)
+    if(PYTHON3)
+        add_test(NAME test_shortcuts COMMAND ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shortcuts.py)
+    endif()
 
     # The daemon claims its D-Bus name, so it is tested on a bus of its own:
     # on the session's bus the installed app may be running.
