@@ -129,6 +129,12 @@ if(BUILD_TESTING)
     set_tests_properties(test_settings_window test_popup_window PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    # Uses a stand-in for gsettings, never the real GNOME settings.
+    find_program(PYTHON3 python3)
+    if(PYTHON3)
+        add_test(NAME test_shortcuts COMMAND ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shortcuts.py)
+    endif()
+
     # The daemon claims its D-Bus name, so it is tested on a bus of its own:
     # on the session's bus the installed app may be running.
     find_program(DBUS_RUN_SESSION dbus-run-session)

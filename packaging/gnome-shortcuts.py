@@ -12,9 +12,12 @@ GNOME on Wayland does not let apps grab global shortcuts, so we register
 that call the running app over D-Bus.
 """
 import ast
+import fcntl
 import os
+import signal
 import subprocess
 import sys
+import time
 
 MEDIA_KEYS = "org.gnome.settings-daemon.plugins.media-keys"
 CUSTOM = MEDIA_KEYS + ".custom-keybinding"
@@ -37,6 +40,9 @@ def xdg_dir(variable, default):
 # know the shortcuts were set up, so it adds them only on its first run.
 STATE_DIR = os.path.join(xdg_dir("XDG_STATE_HOME", "~/.local/state"), "clipboard-linux")
 TRAY_MARKER = os.path.join(STATE_DIR, "notification-shortcut-changes")
+# The same record while an install is at work. If it doesn't finish, the app
+# tries again at its next start, and nothing about the changes is lost.
+PENDING = TRAY_MARKER + ".pending"
 
 DBUS_CALL = ("gdbus call --session --dest io.github.afsartanvir.ClipboardLinux "
              "--object-path /ClipboardLinux "
@@ -49,8 +55,8 @@ SHORTCUTS = [("toggle", "Clipboard history", "<Super>v", DBUS_CALL + "Toggle")] 
 
 
 def gsettings(*args):
-    return subprocess.run(["gsettings", *args], check=True, text=True,
-                          capture_output=True).stdout.strip()
+    return subprocess.run(["gsettings", *args], check=True, text=True, capture_output=True,
+                          timeout=10, env={**os.environ, "LC_ALL": "C"}).stdout.strip()
 
 
 def get_list(schema, key):
@@ -61,49 +67,78 @@ def get_list(schema, key):
 
 
 UNREADABLE = "unreadable"
+RELEASE_SECONDS = (1, 3)
 
 
 def read_marker():
     """The recorded changes, None if there is no record, or UNREADABLE."""
-    try:
-        with open(TRAY_MARKER) as f:
-            return {line.strip() for line in f if line.strip()}
-    except FileNotFoundError:
-        return None
-    except OSError as e:
-        print(f"Warning: cannot read {TRAY_MARKER}: {e}", file=sys.stderr)
-        return UNREADABLE
+    for path in (PENDING, TRAY_MARKER):
+        try:
+            with open(path) as f:
+                return {line.strip() for line in f if line.strip()}
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print(f"Warning: cannot read {path}: {e}", file=sys.stderr)
+            return UNREADABLE
+    return None
+
+
+def write_pending(changes):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(PENDING + ".new", "w") as f:
+        f.write("".join(f"{c}\n" for c in sorted(changes)))
+    os.replace(PENDING + ".new", PENDING)
+    # No longer finished, until this install is.
+    if os.path.exists(TRAY_MARKER):
+        os.remove(TRAY_MARKER)
 
 
 def set_list(schema, key, items):
     gsettings("set", schema, key, "[" + ", ".join(f"'{i}'" for i in items) + "]" if items else "@as []")
 
 
+def assign_key(path, binding):
+    schema = f"{CUSTOM}:{path}"
+    value = f"'{binding}'"
+    try:
+        # GNOME asks for a key only when the setting changes. Clearing it first
+        # lets a second install get back a key that was refused before.
+        if gsettings("get", schema, "binding") == value:
+            gsettings("set", schema, "binding", "''")
+    finally:
+        gsettings("set", schema, "binding", value)
+    # gsettings reports success even when the session is gone and nothing was
+    # saved. Stopping here leaves the record pending, so the app tries again.
+    if gsettings("get", schema, "binding") != value:
+        raise RuntimeError(f"the shortcut {binding} was not saved")
+
+
+def notification_keys():
+    """The notification list's shortcuts, or None on a desktop without GNOME Shell."""
+    try:
+        return get_list(SHELL_KEYS, MESSAGE_TRAY)
+    except subprocess.CalledProcessError as e:
+        if not e.stderr.startswith("No such"):  # schema or key
+            raise
+        print(f"Warning: cannot read the notification list's shortcut: {e.stderr}", file=sys.stderr)
+        return None
+
+
 def install():
     existing = get_list(MEDIA_KEYS, "custom-keybindings")
     was_installed = any(p.startswith(OUR_PREFIX) for p in existing)
-    paths = [p for p in existing if not p.startswith(OUR_PREFIX)]
-    for slug, name, binding, command in SHORTCUTS:
-        path = f"{OUR_PREFIX}{slug}/"
-        schema = f"{CUSTOM}:{path}"
-        gsettings("set", schema, "name", f"'{name}'")
-        gsettings("set", schema, "command", f"'{command}'")
-        gsettings("set", schema, "binding", f"'{binding}'")
-        paths.append(path)
-    set_list(MEDIA_KEYS, "custom-keybindings", paths)
-
-    before = get_list(SHELL_KEYS, MESSAGE_TRAY)
+    before = notification_keys() or []
     removed_super_v = any(b.lower() == "<super>v" for b in before)
     tray = [b for b in before if b.lower() != "<super>v"]
     added_super_m = removed_super_v and not tray
     if added_super_m:
         tray = ["<Super>m"]
-    if tray != before:
-        set_list(SHELL_KEYS, MESSAGE_TRAY, tray)
 
-    # Only after the change is saved, and merged with an earlier install's.
+    # Before anything is changed, and merged with an earlier install's.
     # Written even when empty: it tells uninstall this install kept a record.
     recorded = read_marker()
+    pending = False
     if recorded == UNREADABLE:
         print("Warning: leaving that record as it is.", file=sys.stderr)
     else:
@@ -121,13 +156,38 @@ def install():
         if added_super_m:
             changes.add("added <Super>m")
         try:
-            os.makedirs(STATE_DIR, exist_ok=True)
-            with open(TRAY_MARKER, "w") as f:
-                f.write("".join(f"{c}\n" for c in sorted(changes)))
+            write_pending(changes)
+            pending = True
         except OSError as e:
-            print(f"Warning: cannot write {TRAY_MARKER}: {e}; uninstall may not undo this "
+            print(f"Warning: cannot write {PENDING}: {e}; uninstall may not undo this "
                   "install's changes to the notification-list shortcut.", file=sys.stderr)
 
+    # Listed before they are filled in, as uninstall clears only listed ones.
+    paths = [p for p in existing if not p.startswith(OUR_PREFIX)]
+    paths += [f"{OUR_PREFIX}{slug}/" for slug, *_ in SHORTCUTS]
+    set_list(MEDIA_KEYS, "custom-keybindings", paths)
+    for slug, name, _, command in SHORTCUTS:
+        schema = f"{CUSTOM}:{OUR_PREFIX}{slug}/"
+        gsettings("set", schema, "name", f"'{name}'")
+        gsettings("set", schema, "command", f"'{command}'")
+
+    # Super+V comes last: the others don't depend on the notification list.
+    for slug, _, binding, _ in SHORTCUTS[1:]:
+        assign_key(f"{OUR_PREFIX}{slug}/", binding)
+    waits = (0,)
+    if tray != before:
+        set_list(SHELL_KEYS, MESSAGE_TRAY, tray)
+        # GNOME refuses a key that is in use, doesn't say so, and doesn't ask
+        # again until the next login. So give it time to let go of Super+V, and
+        # assign it once more in case it was slow.
+        waits = RELEASE_SECONDS
+    slug, _, binding, _ = SHORTCUTS[0]
+    for seconds in waits:
+        time.sleep(seconds)
+        assign_key(f"{OUR_PREFIX}{slug}/", binding)
+
+    if pending:
+        os.replace(PENDING, TRAY_MARKER)
     print("Shortcuts installed: Super+V opens the history, Ctrl+Alt+1..9 paste item 1..9.")
     print("The notification list is now on: " + (", ".join(tray) or "no shortcut"))
 
@@ -140,8 +200,8 @@ def uninstall():
             gsettings("reset-recursively", f"{CUSTOM}:{path}")
     set_list(MEDIA_KEYS, "custom-keybindings", [p for p in paths if not p.startswith(OUR_PREFIX)])
 
-    before = get_list(SHELL_KEYS, MESSAGE_TRAY)
-    tray = before
+    before = notification_keys()
+    tray = before or []
     recorded = read_marker()
     if isinstance(recorded, set):
         if "added <Super>m" in recorded:
@@ -153,11 +213,13 @@ def uninstall():
         restore_super_v = was_installed
     if restore_super_v and not any(b.lower() == "<super>v" for b in tray):
         tray = ["<Super>v"] + tray
-    if tray != before:
+    if before is not None and tray != before:
         set_list(SHELL_KEYS, MESSAGE_TRAY, tray)
     try:
-        if os.path.exists(TRAY_MARKER):
-            os.remove(TRAY_MARKER)
+        kept = [path for path in (PENDING, TRAY_MARKER) if os.path.exists(path)]
+        for path in kept:
+            os.remove(path)
+        if kept:
             os.rmdir(STATE_DIR)
     except OSError:
         pass  # folder not empty, or nothing we can do
@@ -167,10 +229,22 @@ def uninstall():
 
 if __name__ == "__main__":
     action = sys.argv[1] if len(sys.argv) > 1 else ""
-    if action == "install":
-        install()
-    elif action == "uninstall":
-        uninstall()
+    if action in ("install", "uninstall"):
+        # One at a time: the app may still be installing in the background.
+        # Locks the home folder, as that needs no file of its own.
+        try:
+            home = os.open(os.path.expanduser("~"), os.O_RDONLY)
+            fcntl.flock(home, fcntl.LOCK_EX)
+        except OSError:
+            pass  # a file system without locks
+        # A logout or a closed terminal must not stop this halfway, with a key
+        # cleared or a change not recorded. It takes a few seconds.
+        for ignored in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            signal.signal(ignored, signal.SIG_IGN)
+        try:
+            install() if action == "install" else uninstall()
+        except (subprocess.SubprocessError, OSError, RuntimeError) as e:
+            sys.exit(f"Error: could not {action} the shortcuts: {getattr(e, 'stderr', None) or e}")
     else:
         print(__doc__.strip())
         sys.exit(2)

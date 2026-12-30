@@ -57,7 +57,8 @@ else
 fi
 
 step "Adding GNOME keyboard shortcuts"
-python3 packaging/gnome-shortcuts.py install
+python3 packaging/gnome-shortcuts.py install ||
+    echo "Warning: the shortcuts were not added; the app tries again when it starts."
 
 step "Starting clipboard-linux"
 # Stop an older version first: while it holds the D-Bus name the new one

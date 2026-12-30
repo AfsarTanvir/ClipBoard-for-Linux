@@ -58,6 +58,9 @@ For Ubuntu **24.04** or **26.04** with the GNOME desktop.
    sudo apt install ./clipboard-linux_*_ubuntu24.04_amd64.deb
    ```
 
+   A last line saying that the download "is performed unsandboxed as root" is only a notice: the
+   app is installed.
+
 That's all: there is nothing to set up. The app starts right away and starts again
 automatically every time you log in, including after a restart or shutdown. Copy some text or
 take a screenshot and press **Super + V**.
@@ -65,6 +68,7 @@ take a screenshot and press **Super + V**.
 It runs in the background with no window. The first time it runs, it adds the
 keyboard shortcuts (**Super + V**, **Ctrl + Alt + 1 … 9**) and moves GNOME's notification list
 from Super + V to **Super + M**.
+If Super + V does nothing, run `clipboard-linux-shortcuts install` (as yourself, not sudo).
 
 **Update:** install the newer `.deb` the same way (double-click, **Install**). The running app is
 restarted on the new version; your history, pinned items, settings and shortcuts are kept.

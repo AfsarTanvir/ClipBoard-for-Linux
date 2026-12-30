@@ -69,7 +69,8 @@ the lint, on both the app and the test target. Keep new code warning-free.
 CMakeLists.txt            app target, test target, install rule
 include/                  all headers (one class per file)
 src/                      matching .cpp files + main.cpp
-tests/                    QtTest tests (HistoryStore, Theme, both windows, Daemon, updates)
+tests/                    QtTest tests (HistoryStore, Theme, both windows, Daemon, updates) and a
+                          Python test of the GNOME shortcut installer
 packaging/                udev rule, autostart .desktop, app-grid settings .desktop,
                           GNOME shortcut installer (Python,
                           installed as clipboard-linux-shortcuts), stop-daemon.sh (quit a
@@ -416,7 +417,7 @@ them together (users must re-run `install.sh`, or `clipboard-linux-shortcuts ins
 
 On start, the daemon runs `clipboard-linux-shortcuts install` (next to its binary, GNOME only)
 when `~/.local/state/clipboard-linux/notification-shortcut-changes` is missing: that file is
-written by every shortcut install, so a .deb user gets the shortcuts without a setup step.
+written by every finished shortcut install, so a .deb user gets the shortcuts without a setup step.
 
 **Single instance:** `Daemon::start()` claims the service name before opening the database;
 if the name is taken, it logs "already running" and `main` exits with 1.
@@ -513,7 +514,14 @@ Wayland blocks three things a clipboard manager needs:
    [packaging/gnome-shortcuts.py](packaging/gnome-shortcuts.py) registers GNOME custom shortcuts
    (Super+V → `Toggle`, Ctrl+Alt+1…9 → `PasteIndex n`) that call the daemon with `gdbus`. It
    removes Super+V from GNOME's notification list (`toggle-message-tray`) and adds Super+M only
-   if removing Super+V left the list empty. It records what it changed (`removed <Super>v`,
+   if removing Super+V left the list empty. The order matters:
+   first the planned changes are written to `….pending`, then the shortcuts are listed and the
+   Ctrl+Alt keys assigned, then Super+V is freed and, a second later and once more, assigned; at the
+   end the pending record becomes the final one. GNOME refuses a key that is still in use, without
+   saying so, and asks again only when the setting changes, so otherwise Super+V could stay dead until
+   the next login; for the same reason a key that is already set is cleared and set again. An install
+   that didn't finish leaves only the pending record: the app tries again at its next start, and
+   uninstall can undo it. It records what it changed (`removed <Super>v`,
    `added <Super>m`) in `~/.local/state/clipboard-linux/notification-shortcut-changes`
    (`XDG_STATE_HOME`, kept apart from the settings so resetting them doesn't lose it); the file
    is written even when empty. `uninstall` undoes only the recorded changes, so the user's own
@@ -561,6 +569,8 @@ of focusing it.
 - [tests/test_updates.cpp](tests/test_updates.cpp) uses a local HTTP server and a fake PackageKit on
   a private bus. Tests never go online. Don't use raw strings with `//` in test files: moc then
   misses the classes below them.
+- [tests/test_shortcuts.py](tests/test_shortcuts.py) tests the GNOME shortcut installer with a stand-in
+  for `gsettings`, so it never changes the real keybindings.
 - The watcher and paste paths have no automated tests; they need a real GNOME
   Wayland session to check by hand (copy text and a screenshot, Super+V, pick an item, see it
   pasted; ← → through the filters). Whether GNOME mirrors image copies between Wayland apps
