@@ -5,8 +5,14 @@
 #include "HistoryStore.h"
 #include "Paster.h"
 #include "PopupWindow.h"
+#include "SettingsWindow.h"
+#include "SystemColorScheme.h"
+#include "UpdateChecker.h"
+#include "UpdateInstaller.h"
 
 #include <QObject>
+#include <QTimer>
+#include <QVariantMap>
 
 #include <optional>
 
@@ -41,6 +47,7 @@ public slots:
     // there is no such item.
     Q_SCRIPTABLE bool PasteIndex(int number);
     Q_SCRIPTABLE void ClearAll();
+    Q_SCRIPTABLE void ShowSettings();
     Q_SCRIPTABLE void Quit();
 
 private:
@@ -53,11 +60,39 @@ private:
     void togglePin(qint64 id);
     std::optional<ClipItem> findItem(qint64 id) const;
     void setUpShortcutsOnce();
+    void reportUpdate();
+    void installUpdate();
+    // Reads the look and paste settings and applies them.
+    void applyLook();
+    void applyFont();
+    void applyMaxItems();
+    void applyMaxImages();
+    void setDark(bool dark);
+    AppSettings currentSettings() const;
+    // An edit in the settings window; saveSettings() writes and applies it.
+    void changeSetting(const QString &key, const QVariant &value);
+    void saveSettings();
+    void requestReset();
+    void declineReset();
+    bool deletesUnexpectedly(const QString &key, int limit) const;
+    void answerDelete(bool confirmed);
+    void resetSettings();
 
     HistoryStore m_store;
     ClipboardWatcher m_watcher;
     HistoryModel m_model;
     PopupWindow m_popup;
+    SystemColorScheme m_colorScheme;
+    SettingsWindow m_settingsWindow;
     Paster m_paster;
+    UpdateChecker m_updates;
+    UpdateInstaller m_installer;
+    bool m_updateRefused = false; // no password given, once
+    bool m_updateFailed = false; // then the next try is in the browser
     bool m_autoPaste = true;
+    QTimer m_saveTimer;
+    bool m_quitting = false; // no more edits are saved
+    QVariantMap m_unsaved; // edits waiting for m_saveTimer
+    QVariantMap m_heldLimits; // history limits waiting for an answer
+    bool m_followSystem = false; // appearance/theme=system
 };

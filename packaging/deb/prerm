@@ -2,7 +2,50 @@
 # Runs as root before the package is removed or upgraded.
 set -e
 
+NAME=io.github.afsartanvir.ClipboardLinux
+
+# Runs a command as user $1 against that user's own session bus.
+as_user() {
+    user=$1
+    shift
+    uid=$(id -u "$user")
+    runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
+}
+
+# Asks the app to quit and waits up to 15 seconds: it may still be wiping
+# deleted items from the disk, and after a removal nothing else does that.
+quit_for_logged_in_users() {
+    command -v loginctl >/dev/null 2>&1 || return 0
+    command -v runuser >/dev/null 2>&1 || return 0
+
+    for uid in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $1}'); do
+        [ "$uid" -ge 1000 ] 2>/dev/null || continue
+        [ -S "/run/user/$uid/bus" ] || continue
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        # Not a copy from install.sh or a build folder: that one stays.
+        pid=$(as_user "$user" gdbus call --session --timeout 2 \
+            --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+            --method org.freedesktop.DBus.GetConnectionUnixProcessID "$NAME" 2>/dev/null \
+            | tr -dc '0-9 ' | awk '{print $NF}') || continue
+        case "$(as_user "$user" readlink "/proc/$pid/exe" 2>/dev/null)" in
+            /usr/bin/clipboard-linux*) ;;
+            *) continue ;;
+        esac
+        i=0
+        while [ "$i" -lt 75 ] && as_user "$user" gdbus call --session --timeout 1 \
+                --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+                --method org.freedesktop.DBus.NameHasOwner "$NAME" 2>/dev/null | grep -q true; do
+            [ "$i" -gt 0 ] || as_user "$user" gdbus call --session --timeout 2 --dest "$NAME" \
+                --object-path /ClipboardLinux --method "$NAME.Quit" >/dev/null 2>&1 || true
+            sleep 0.2
+            i=$((i + 1))
+        done
+    done
+}
+
 if [ "$1" = "remove" ]; then
+    quit_for_logged_in_users || true
     # Match the full command line: a plain process-name match would also hit
     # this script, whose name is cut to "clipboard-linux" (15 characters).
     pkill -f '^(/usr/bin/)?clipboard-linux$' 2>/dev/null || true

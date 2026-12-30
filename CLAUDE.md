@@ -6,7 +6,7 @@ Guidance for Claude Code when working in this repository.
 
 `clipboard-linux` is a clipboard history manager for GNOME on Wayland, modelled on the
 Windows **Win + V** popup. It keeps text and images. One binary is both the background service (daemon) and its
-command-line client. It is written in C++20 with Qt 6 (Widgets, SQL, D-Bus), stores history
+command-line client. It is written in C++20 with Qt 6 (Widgets, SQL, D-Bus, Network), stores history
 in SQLite, and uses libxcb and the kernel's `/dev/uinput` to work around Wayland's limits.
 
 License: GPL-3.0-only ([LICENSE](LICENSE)), copyright Afsar Tanvir and contributors. Code added
@@ -69,15 +69,17 @@ the lint, on both the app and the test target. Keep new code warning-free.
 CMakeLists.txt            app target, test target, install rule
 include/                  all headers (one class per file)
 src/                      matching .cpp files + main.cpp
-tests/                    QtTest unit tests (HistoryStore only)
-packaging/                udev rule, autostart .desktop, GNOME shortcut installer (Python,
+tests/                    QtTest tests (HistoryStore, Theme, both windows, Daemon, updates)
+packaging/                udev rule, autostart .desktop, app-grid settings .desktop,
+                          GNOME shortcut installer (Python,
                           installed as clipboard-linux-shortcuts), stop-daemon.sh (quit a
                           running daemon and wait, used by both scripts)
 packaging/deb/            .deb maintainer scripts: postinst starts the app in every logged-in
                           desktop session (systemd-run --user), prerm stops it on removal.
                           postinst also takes over a per-user install.sh copy: its autostart
-                          entry (same name as ours, so it would win) and its ~/.local/bin
-                          programs are renamed to *.replaced-by-deb, as that user
+                          entry (same name as ours, so it would win), its ~/.local/bin
+                          programs and its settings app-grid entry are renamed to
+                          *.replaced-by-deb, as that user
 packaging/build-deb*.sh   build the .deb with CPack (INSTALL_SYSTEM_FILES=ON, prefix /usr)
 install.sh / uninstall.sh per-user install into ~/.local, uses sudo for the udev rule
 doc/                      local notes, gitignored, never committed
@@ -95,8 +97,10 @@ reconfigures `build/` with `BUILD_TESTING=OFF`.
 ### Process start ([src/main.cpp](src/main.cpp))
 
 - **Any command-line argument → client mode.** A `QCoreApplication` (no GUI) parses
-  `--paste <n>`, `--clear-all`, `--quit` (plus `--help`, `--version`), makes one D-Bus call to
-  the running daemon and exits. The usage is checked before the daemon is contacted. Exit
+  `--paste <n>`, `--clear-all`, `--quit`, `--settings` (plus `--help`, `--version`), makes one
+  D-Bus call to the running daemon and exits. `--settings` first starts the daemon (detached)
+  if its name isn't on the bus and waits up to 10 s for it, so the app-grid entry always works. The usage is checked before the daemon is contacted. `--quit` returns only
+  when the daemon's name is gone (at most 20 s), so another one can be started right away. Exit
   codes: `0` ok (also `--help`/`--version`); `1` unknown option (rejected by
   `QCommandLineParser::process`), daemon not running, call failed, or no such item; `2`
   `--paste` isn't a number of 1 or more, or no action was given (help is printed).
@@ -193,11 +197,25 @@ mutation. Rules:
   are never pruned.
 - `clearUnpinned()` deletes every unpinned row, `clearUnpinned(kind)` only text or only
   images; `remove(id)` deletes one row, pinned or not.
-- `reclaimSpace()` runs after every delete. With `auto_vacuum = INCREMENTAL` freed pages stay
-  in the file and are reused; once at least `ReclaimMinPages` (1024) and a quarter of the file
-  are free, it gives them back with `PRAGMA incremental_vacuum`. Qt's driver steps a
-  column-less statement only once per `exec()`, and each step frees one page, so it is run
-  once per free page inside one transaction.
+- Deletes that may be big (clear, a lower limit) run between `startBigDelete()` and `endBigDelete()`:
+  SQLite's `secure_delete` writes zeros over deleted data, which takes seconds for many images, so
+  they use `FAST` and then give back every free page, which removes the data from the file too.
+- `reclaimSpace()` gives free pages back to the disk (`auto_vacuum = INCREMENTAL`): all of them after
+  the user deletes something; after an automatic prune only once at least `ReclaimMinPages` (1024) and
+  a quarter of the file are free, as free pages are reused. `reclaimStep()` does 512 pages (2 MiB) per
+  transaction from a timer, as all at once froze the app for seconds. Qt's driver steps a column-less
+  statement only once per `exec()`, and each step frees one page, so it is run once per page.
+- `endReclaim()` then truncates the WAL file: until that is written back, both files hold the deleted
+  data. A step that is blocked (another program uses the database, or the disk is full) never waits; it
+  is tried again after 2 s, then ever later (`nextRetry()`). A new delete goes on at once.
+- Moving rows between pages leaves pieces of them in the unused parts, which nothing above clears. So
+  2 s after the user's last delete `rewrite()` runs `VACUUM`, if at most 4 MiB is kept (it blocks the
+  app); when quitting, if at most 32 MiB is. A bigger history may keep such pieces of deleted texts.
+- `temp_store = MEMORY`, or `VACUUM` would copy the history to a file in `/var/tmp`, outside the
+  private folder, whose blocks are never wiped.
+- Quitting finishes what it can in about 3 s (`finishReclaim()`), `open()` does the rest, but
+  doesn't rewrite the file: quitting would be slow every time. The .deb
+  scripts wait 15 s for the app to go, `stop-daemon.sh` 8 s.
 - `items()` returns everything ordered `created_at DESC, id DESC`. Pinned items are **not**
   sorted to the top; they keep their place by time.
 
@@ -219,7 +237,8 @@ them to the source. Uses `begin/endFilterChange` on Qt 6.10+ (`invalidateRowsFil
 deprecated there) and `invalidateRowsFilter` before.
 
 **`PopupWindow`** ([src/PopupWindow.cpp](src/PopupWindow.cpp))
-Frameless, always-on-top `Qt::Tool` window (400×520, rounded, painted in `paintEvent`). Holds a
+Frameless, always-on-top `Qt::Tool` window (400×520, wider only when a big system font needs
+it (`fitWidth`), rounded, painted in `paintEvent`). Holds a
 clear button, a row of filter chips (checkable `QPushButton`s in a `QButtonGroup`, never
 focused), a `QListView` over `HistoryFilterModel` in a `QStackedWidget` with an empty-state label
 (its text depends on the filter), and a hint line. The clear button follows the filter
@@ -236,12 +255,26 @@ empty-state label is filtered too, or keys would do nothing while a filter is em
 - `showPopup` always resets the filter to All, so card numbers match Ctrl+Alt+N.
 - It emits `pasteRequested`, `pinToggleRequested`, `removeRequested`, `clearRequested(filter)`
   and never touches the store itself.
+- While hidden, `setTextFont()` only remembers the font for `showPopup`: laying out a long history on
+  every font size step froze the app. For the same reason the settings window offers at most 1000 items.
+- `setTextFont()` is for the copied text, so only the list gets it (and the delegate keeps the info
+  line at its usual size). The controls keep the system font: with a 20 pt setting they left room for
+  two items. Both fonts are in the style sheet, which a styled widget needs; `event()` rebuilds it and
+  refits the buttons when the system font changes (`ApplicationFontChange` never reaches
+  `changeEvent()`).
 - A mouse move repaints only the cards whose hover state changed, and every model reset
   clears the delegate's caches (`ItemDelegate::clearCache`).
 - `activateRow` hides the popup **before** emitting `pasteRequested`, so focus returns to the
   target app before the paste keys are sent.
 - It hides itself when it loses activation (click elsewhere), like Windows.
-- `showPopup` centres on the primary screen (under XWayland the cursor position is stale), then
+- A left-button press on an empty part (background, title, hint, the list below the cards) calls
+  `QWindow::startSystemMove()` (`startDrag`), so the window manager moves the frameless window. It
+  swallows the button release, so the drag ends at the first mouse move with no button held
+  (`endDragIfReleased`; that is why the labels track the mouse), not at an Enter event, which can
+  come before the drag starts. Losing the focus while `m_moving` hides the popup only once it hasn't
+  moved for 500 ms: some window managers take the focus during a move, GNOME doesn't. The position
+  is kept in `m_movedTo` for the session and used while any screen holds the whole popup.
+- `showPopup` otherwise centres on the primary screen (under XWayland the cursor position is stale), then
   focuses via `X11Activation::activate`, retrying once after 150 ms.
 - `m_lastRow` keeps the selection across model resets after a pin or delete.
 
@@ -262,9 +295,89 @@ click handling share one geometry. Wrapped text (500 items) and thumbnails smoot
 once to the shown size and device pixel ratio (16 MiB) are cached per item id; the popup
 clears both on every history change.
 
-**`Theme`** ([include/Theme.h](include/Theme.h))
-Header-only dark palette (Windows 11 clipboard look), including `OnAccent` (text on the
-selected chip) and the checkerboard colours. Use these colours instead of literals.
+**`Theme`** ([include/Theme.h](include/Theme.h), [src/Theme.cpp](src/Theme.cpp))
+Two palettes, `dark()` (Windows 11 clipboard look) and `light()`, including `onAccent` (text on
+the selected chip) and the checkerboard colours. `colors()` is the one in use, switched with
+`setDark()`. Painting code calls `Theme::colors()` every time it paints, so never cache a colour;
+the popup's style sheet holds colour values, so `PopupWindow::applyTheme()` rebuilds it. Use
+these colours instead of literals; `test_theme` checks that text on every background has a
+contrast of at least 4.5.
+
+**`SystemColorScheme`** ([src/SystemColorScheme.cpp](src/SystemColorScheme.cpp))
+Reads `org.freedesktop.appearance color-scheme` from the XDG desktop portal and emits
+`changed(dark)`. `start()` subscribes to `SettingChanged` first, then asks asynchronously
+(`ReadOne`; `Read` only if the portal lacks `ReadOne`): at login D-Bus may still be starting the
+portal, and a blocking call would hold up the app. An answer arriving after a change signal is
+ignored. Used for
+`appearance/theme=system`. Not `QStyleHints::colorScheme()`: Qt 6.4 lacks it, and under xcb it
+depends on the platform theme. Portal value 1 = dark; 0 (GNOME's default) and 2 = light. With no
+portal the app stays dark.
+
+**`SettingsWindow`** ([src/SettingsWindow.cpp](src/SettingsWindow.cpp))
+A form for every setting in the table below, plus "Reset to default". It only shows values
+(`setValues(AppSettings)`, signals blocked) and reports edits (`changed(key, value)`). It must never
+delete history by accident, because lowering a limit prunes the store for good:
+- The limit boxes report on `editingFinished` (Enter, leaving the box) and when the window closes
+  (`hideEvent`), not on each step, and not when only the window loses the focus (`m_windowLeft`): the
+  number may be half typed. `ShowSettings` doesn't refill an open window for the same reason. All controls ignore the wheel (no focus from it either); it scrolls the form. `present()` puts the focus
+  on Close, not on a limit. While "Reset to default" has the focus an edit waits: a reset replaces
+  it, moving on without one saves it (`eventFilter`).
+- `LimitBox` turns a number above the maximum into the maximum: `QSpinBox` refuses the last digit, so
+  typing 2000 (or 20,000) would leave 200.
+- A limit in the file above the usual range raises the box's maximum; showing it capped would make
+  the next small edit prune down to the cap.
+- The store may use a higher limit than the window shows: everything is kept while the file holds
+  something that isn't a number, or it was changed by hand for the next start. A new limit that looks
+  like a raise but deletes items (`Daemon::deletesUnexpectedly`) waits in `m_heldLimits` for
+  `askDelete()`.
+- `Daemon::requestReset` has it ask first (`askReset()`) when the default limits are lower than the
+  ones the store uses (`open()`, never `exec()`: the daemon must keep running). A limit not
+  saved yet waits in `m_heldLimits`, so saving other edits meanwhile (`ShowSettings`, `Quit`) can't
+  prune. Quitting closes the question, which looks like "Cancel", so nothing is saved once
+  `m_quitting` is set. `declineReset()` saves it and shows the saved values again: a limit typed but not entered
+  goes back, as nobody expects "Cancel" to delete history.
+
+It shows the look it sets: `setTextFont()` and `setOpacity()` get the same values as the popup's.
+The font is used only by `CardExample`, one sample card painted by the popup's `ItemDelegate`, of
+fixed height. Don't set it on the window: the window would outgrow small screens, and the font
+size arrows would move away from the pointer. `fitToScreen()` opens the window at its full height, or
+at the screen's with the form scrolling above the buttons. When the system font changes, the window
+fits itself again and `PopupWindow::systemFontChanged` makes the daemon apply the text font anew
+(`applyFont()`). The opacity is the window's own background.
+Colours come from `paletteFor(Theme::colors())`; `applyTheme()` sweeps the new ones in with
+`ThemeWipe` when the window is visible (its picture of the old theme is taken with the old palette
+switched back on, as painting code uses `Theme::colors()`). `WindowStyle` (Fusion) is set on every
+child, because the desktop's style ignores parts of the palette. It makes sliders go where they are clicked (a page
+step is the whole 90–100 range) and turns off `SH_ComboBox_Popup`: Fusion's
+menu-like drop-downs take their colours from the desktop's `QMenu` palette (dark lists in a light
+window) and ignore `maxVisibleItems`. The font list leaves out per-script, emoji and symbol fonts and
+names a font from several foundries once; a font in the file that isn't listed is added.
+
+`Daemon::changeSetting` collects edits and `saveSettings()` (80 ms after the last one, and on
+`Quit`) writes them to the documented file, which `lookup()` reads first, then reads back and
+applies **only what was edited**: `applyMaxItems()` / `applyMaxImages()` for the limits,
+`applyLook()` for the rest. An opacity change must not prune to a limit someone lowered in the
+file for the next start. Reset writes the defaults instead of removing keys, which would bring back
+values from an older settings file. The window opens from the popup's gear button
+(`settingsRequested`), D-Bus `ShowSettings`, `--settings`, and the app grid's
+`clipboard-linux-settings.desktop` (installed by CMake to `share/applications`, so both the .deb
+and `install.sh` get it). Theme `system`: the `SystemColorScheme` handler is connected once and
+checks `m_followSystem`; `start()` is idempotent, `isDark()` gives the last portal value, and until
+there is one the theme stays as it is.
+
+**`Release`**, **`UpdateChecker`**, **`UpdateInstaller`** ([src/Release.cpp](src/Release.cpp),
+[src/UpdateChecker.cpp](src/UpdateChecker.cpp), [src/UpdateInstaller.cpp](src/UpdateInstaller.cpp))
+The only code that goes online. `Release::parse` reads GitHub's "latest release" answer strictly: a
+package counts only if it is for this Ubuntu version, has a SHA-256 and comes from this project's
+releases; otherwise a click opens the release page. `UpdateChecker` asks at most once a day (an hourly
+timer looks at the age of `~/.local/state/clipboard-linux/latest-release.json`, GitHub's last answer),
+is silent on errors, and stays off while the app's version is unknown, as in `test_daemon`.
+`UpdateInstaller` downloads to `~/.cache/clipboard-linux`, checks the hash and calls PackageKit's
+`InstallFiles` on the system bus, all on one connection. Not `pkexec apt`: the package's postinst quits
+this app, and apt as our child could die with it. `Daemon::installUpdate` decides between install
+(only a copy apt knows, `installedFromPackage()`) and browser; after a failure, or when the password was
+refused twice (PackageKit doesn't tell a closed dialog from a denied user), the next click goes to the
+browser. Turning `update/check` off also stops a running download (`stopDownload()`). The file `updating-to` lets the new version report success after the restart.
 
 **`Paster`** ([src/Paster.cpp](src/Paster.cpp))
 Creates a virtual keyboard on `/dev/uinput` once at startup (the compositor needs time to notice
@@ -293,6 +406,7 @@ PascalCase by D-Bus convention:
 | `Show` | — | show the popup |
 | `PasteIndex` | `int number` → `bool` | paste item `number` (1 = newest); `false` if there is no such item |
 | `ClearAll` | — | remove all unpinned items |
+| `ShowSettings` | — | hide the popup, open the settings window |
 | `Quit` | — | quit the daemon |
 
 The same names are hard-coded in the `DBUS_CALL` string of
@@ -312,7 +426,8 @@ if the name is taken, it logs "already running" and `main` exits with 1.
 `~/.local/share/clipboard-linux/history.db`, WAL mode with `journal_size_limit` 4 MiB (one
 large image must not leave the WAL file big), `auto_vacuum = INCREMENTAL` (FULL would move
 megabytes of other images on every commit that deletes one; `reclaimSpace()` shrinks the file
-once a lot is free), set up in `HistoryStore::open()`. Schema version 1
+once a lot is free), set up in `HistoryStore::open()`. Only the user can read the folder (0700) and the
+files (0600); `open()` also corrects installs from before 0.4.0. Schema version 1
 (`PRAGMA user_version`):
 
 ```sql
@@ -342,8 +457,9 @@ to `migrate()`, bumps `SchemaVersion`, and gets a test like `upgradesTextOnlyDat
 
 ## Settings
 
-`~/.config/clipboard-linux/clipboard-linux.conf`, read once in the `Daemon` constructor (the
-app must be restarted after editing). Builds made before the organization name was set read
+`~/.config/clipboard-linux/clipboard-linux.conf`, read in the `Daemon` constructor and again
+after edits in the settings window (`saveSettings()`); a hand edit of the file needs a
+restart. Builds made before the organization name was set read
 `~/.config/Unknown Organization/clipboard-linux.conf` instead, so `lookup()` in `Daemon.cpp`
 tries the new file, the old file (and the old organization-wide
 `~/.config/Unknown Organization.conf`), Qt's organization-wide `~/.config/clipboard-linux.conf`,
@@ -375,9 +491,16 @@ running, so the scripts can race it.
 | `history/maxImages` | `25` | unpinned images to keep (they also count toward `maxItems`); `0` = images are not read or saved. A value that isn't a number is reported, no images are saved and none are pruned (a typo must not start keeping screenshots someone turned off) |
 | `paste/auto` | `true` | `false` = only put the item on the clipboard. Accepts true/false, 1/0, yes/no, on/off; anything else counts as off |
 | `paste/keys` | `ctrl+v` | `ctrl+v`, `ctrl+shift+v` (terminals) or `shift+insert`; anything else falls back to `ctrl+v` |
+| `appearance/opacity` | `100` | popup background opacity in percent; moved into 90–100 (`Theme::clampOpacity`; GNOME doesn't blur behind X11 windows, so lower leaves text on the background under a contrast of 4.5). Cards stay opaque. Not a number: reported, opaque |
+| `appearance/fontFamily` | empty | font of the copied text (the popup's list; its controls keep the system font); empty = the app's default (system) font. A family that isn't installed (`QFontDatabase::hasFamily()`) is reported and ignored |
+| `appearance/fontSize` | `0` | size of the copied text in points, moved into 8–20 (`Theme::font`); `0` or less = the default size. Not a number: reported, default size |
+| `appearance/theme` | `dark` | `dark`, `light` or `system` (follows GNOME's Appearance setting while running); anything else is reported and means dark |
+| `update/check` | `true` | ask GitHub once a day for a newer version; `false` = never go online. Same words as `paste/auto`; anything else counts as off |
 
-A new setting should be read in the `Daemon` constructor and documented in the README's
-Settings section.
+A new setting should be read in `applyLook()` (or, if applying it can delete something, in its own
+function called from `saveSettings()` only when its key was edited), get a control and a default in
+`SettingsWindow`/`AppSettings` (and `currentSettings()`, `resetSettings()`), and be documented in the
+README's Settings section.
 
 ## Why the Wayland workarounds exist (don't "simplify" them away)
 
@@ -412,8 +535,10 @@ of focusing it.
 
 ## Testing
 
-- Unit tests cover only `HistoryStore`
-  ([tests/test_history_store.cpp](tests/test_history_store.cpp), `QTEST_GUILESS_MAIN`, a fresh
+- Unit tests cover `HistoryStore` and the theme palettes
+  ([tests/test_theme.cpp](tests/test_theme.cpp): mode parsing, switching, text contrast, fonts,
+  portal values). The store tests are in
+  [tests/test_history_store.cpp](tests/test_history_store.cpp) (`QTEST_GUILESS_MAIN`, a fresh
   SQLite file per test in a `QTemporaryDir`). Existing cases: `addsNewestFirst`,
   `ignoresBlankText`, `duplicateMovesToTop`, `capsUnpinnedButKeepsPinned`,
   `clearUnpinnedKeepsPinned`, `removeDeletesOneItem`, `survivesReopen`, `addsImage`,
@@ -427,7 +552,16 @@ of focusing it.
 - Tests that depend on ordering sleep a few ms (`QThread::msleep(2)`) between adds, because
   order comes from millisecond timestamps.
 - Any change to `HistoryStore` behaviour needs a test here.
-- The watcher, popup, D-Bus and paste paths have no automated tests; they need a real GNOME
+- [tests/test_settings_window.cpp](tests/test_settings_window.cpp) and
+  [tests/test_popup_window.cpp](tests/test_popup_window.cpp) run on Qt's offscreen platform. The
+  first sets up a dark desktop palette like GTK's, or theme bugs in drop-downs don't show.
+- [tests/test_daemon.cpp](tests/test_daemon.cpp) checks what settings edits do to the history and
+  the theme. CTest runs it in `dbus-run-session` with a temporary `HOME`; never run it on the
+  session's own bus, where the installed app owns the name.
+- [tests/test_updates.cpp](tests/test_updates.cpp) uses a local HTTP server and a fake PackageKit on
+  a private bus. Tests never go online. Don't use raw strings with `//` in test files: moc then
+  misses the classes below them.
+- The watcher and paste paths have no automated tests; they need a real GNOME
   Wayland session to check by hand (copy text and a screenshot, Super+V, pick an item, see it
   pasted; ← → through the filters). Whether GNOME mirrors image copies between Wayland apps
   and XWayland is part of that check. Say so

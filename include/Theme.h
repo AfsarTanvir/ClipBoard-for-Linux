@@ -1,23 +1,67 @@
 #pragma once
 
 #include <QColor>
+#include <QFont>
+#include <QString>
 
-// Dark colour palette, modelled on the Windows 11 clipboard popup.
+#include <optional>
+
+// Colour palettes for the popup: dark (modelled on the Windows 11 clipboard
+// popup) and light. Painting code asks Theme::colors() every time it paints,
+// so switching the palette while the app runs only needs a repaint (and the
+// popup's style sheet rebuilt, see PopupWindow::applyTheme).
 namespace Theme {
 
-inline const QColor Window{0x20, 0x20, 0x20};
-inline const QColor Border{0x3a, 0x3a, 0x3a};
-inline const QColor Card{0x2b, 0x2b, 0x2b};
-inline const QColor CardHover{0x33, 0x33, 0x33};
-inline const QColor CardSelected{0x3a, 0x3a, 0x3a};
-inline const QColor Badge{0x40, 0x40, 0x40};
-inline const QColor Text{0xf3, 0xf3, 0xf3};
-inline const QColor TextDim{0x9a, 0x9a, 0x9a};
-inline const QColor Accent{0x4c, 0xc2, 0xff};
-inline const QColor OnAccent{0x10, 0x10, 0x10}; // text on an Accent background
-inline const QColor Danger{0xff, 0x6b, 0x6b};
-// Checkerboard shown through transparent parts of images.
-inline const QColor CheckerLight{0x3c, 0x3c, 0x3c};
-inline const QColor CheckerDark{0x30, 0x30, 0x30};
+struct Palette
+{
+    QColor window;
+    QColor border;
+    QColor card;
+    QColor cardHover;
+    QColor cardSelected;
+    QColor badge;
+    QColor text;
+    QColor textDim;
+    QColor accent;
+    QColor onAccent; // text on an accent background
+    QColor danger;
+    // Checkerboard shown through transparent parts of images.
+    QColor checkerLight;
+    QColor checkerDark;
+};
+
+// What the user picked (setting appearance/theme).
+enum class Mode { Dark, Light, System };
+
+const Palette &dark();
+const Palette &light();
+
+// The palette in use; dark until setDark(false).
+const Palette &colors();
+bool isDark();
+void setDark(bool dark);
+
+// Opacity of the popup's background in percent (setting
+// appearance/opacity). GNOME doesn't blur behind X11 windows, so text drawn
+// on the background (hint line, chips, empty-state text) sits on whatever is
+// behind: at 90% it still has a contrast of 4.5 over black or white in both
+// palettes (test_theme checks this). The cards stay opaque.
+constexpr int MinOpacity = 90;
+constexpr int MaxOpacity = 100;
+int clampOpacity(int percent);
+
+// Size of the copied text in points (setting appearance/fontSize). The popup
+// keeps its size, so with bigger text fewer cards fit.
+constexpr int MinFontSize = 8;
+constexpr int MaxFontSize = 20;
+
+// The font for the copied text: base (the system font) with family, unless it
+// is empty, and pointSize, unless it is 0 or less (out of range is moved into
+// it).
+QFont font(const QFont &base, const QString &family, int pointSize);
+
+// "dark", "light" or "system" (any case, surrounding spaces ignored);
+// nothing for any other text.
+std::optional<Mode> modeFromString(const QString &text);
 
 } // namespace Theme
